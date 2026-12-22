@@ -1,0 +1,23 @@
+{
+  "name": "@lightdl/tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LightDL training tools as a DeepSeek Harness bundle",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/schemastery": "*",
+    "@deepseek-ai/dsh-tools": "*"
+  }
+}
