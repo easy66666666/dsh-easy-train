@@ -1,0 +1,32 @@
+{
+  "name": "@easy66666666/dsh-easy-train",
+  "version": "0.0.3",
+  "description": "A minimal placeholder package, ready to be filled with real code.",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "dsh",
+    "easy",
+    "train"
+  ],
+  "author": "easy66",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/easy66666666/dsh-easy-train.git"
+  },
+  "bugs": {
+    "url": "https://github.com/easy66666666/dsh-easy-train/issues"
+  },
+  "homepage": "https://github.com/easy66666666/dsh-easy-train#readme",
+  "publishConfig": {
+    "access": "public"
+  }
+}
