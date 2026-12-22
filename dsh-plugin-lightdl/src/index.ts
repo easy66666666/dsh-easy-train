@@ -124,8 +124,10 @@ export function apply(ctx: Context, config: Config) {
       signal: exec.signal,
     })
     const { exitCode } = await handle.done
-    const stdout = handle.collected.stdout?.readFrom(0) ?? ''
-    const stderr = handle.collected.stderr?.readFrom(0) ?? ''
+    // readFrom() 返回 { text, nextOffset, lossy, spillPath? }，必须取 .text——
+    // 直接把对象塞进 output 会触发工具的 string schema 校验错误。
+    const stdout = handle.collected.stdout?.readFrom(0).text ?? ''
+    const stderr = handle.collected.stderr?.readFrom(0).text ?? ''
     return { ok: exitCode === 0, output: stdout, error: stderr }
   }
 
