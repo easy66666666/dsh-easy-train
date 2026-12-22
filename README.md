@@ -1,21 +1,100 @@
-# @easy66666666/dsh-easy-train
+# @easy66666666/dsh-easy-train — DSH 轻量模型训练插件
 
-A minimal placeholder package on npm. Replace the code in `index.js` with your real implementation.
+一个 DSH（DeepSeek Harness）插件仓库。核心产物是 `dsh-plugin-lightdl/`：把 LightDL 训练助手封装成 DSH bundle，让模型在会话里自己组织传统轻量模型的训练、评估、推理与实验管理。
 
-## Install
+- npm（占位包）：`https://www.npmjs.com/package/@easy66666666/dsh-easy-train`
+- 仓库：`https://github.com/easy66666666/dsh-easy-train`
+- cordis 插件 id：`lightdl-tools`；bundle 包名：`@lightdl/tools`
 
-```bash
-npm install @easy66666666/dsh-easy-train
+> 仓库根是一个最小 npm 占位包（保留 npm 发布流水线与 `npm test`），真正的功能在 `dsh-plugin-lightdl/` 子目录。两层互不干扰：改插件不会破坏根 npm 的 `ci → test → publish` 流程。
+
+## 设计原则
+
+工具菜单 + agent loop + 三道护栏，**不做强状态机**：8 个 `lightdl_*` 工具是并列菜单，模型自己决定用哪个、什么顺序、是否回头；控制流归模型，判据归代码。不限定数据格式，不写死 pipeline，切分与评分交给 agent。
+
+三道护栏由代码强制，不依赖模型自觉：
+
+| 护栏 | 含义 |
+|---|---|
+| 评分隔离 | 评分器 `prepare.py` 在隔离副本里跑，训练代码不能直接读 holdout |
+| 预算硬顶 | `max_trials` / `budget_minutes` 到顶即停，不无限试 |
+| 结果验真 | 每轮分数验真后记账并打 git tag，holdout 只在 finalize 揭盲一次 |
+
+## 目录结构
+
+| 路径 | 说明 |
+|---|---|
+| `dsh-plugin-lightdl/` | DSH bundle：`@lightdl/tools`（8 工具 + `model-training` Skill + 常驻引导段） |
+| `dsh-plugin-lightdl/src/index.ts` | 插件主体，跨插件能力全部走 cordis 总线 |
+| `dsh-plugin-lightdl/assets/model-training/SKILL.md` | 配套 Skill 正文（标准 `assets/<name>/SKILL.md` 位置） |
+| `dsh-plugin-lightdl/scripts/` | 插件自带 Python 工具脚本（harness/prepare/split/infer/dashboard 等） |
+| `dsh-plugin-lightdl/cordis.patch.yml` | bundle patch：声明插件行，启用 DSH 内置「浏览器」右侧栏 tab |
+| `dsh-plugin-lightdl/pyproject.toml` + `uv.lock` | Python 依赖声明与锁文件，由 uv 管理、装进包内 `.venv` |
+| `index.js` / `test/index.test.js` | 根占位包入口与冒烟测试（保留 npm 流水线） |
+| `.github/workflows/publish.yml` | 打 `v*` tag 触发 `npm ci → npm test → npm publish` |
+
+README 分工：本文件是仓库级入口；插件的安装、配置、面板、多租户隔离等细节见 [`dsh-plugin-lightdl/README.md`](dsh-plugin-lightdl/README.md)。
+
+## 工具菜单（8 个）
+
+| 工具 | 作用 |
+|---|---|
+| `lightdl_setup_experiment` | 建空实验骨架（隔离 git 仓库 + 脚手架） |
+| `lightdl_split` | 格式无关的机械切分（可选） |
+| `lightdl_make_scorer` | 生成 `prepare.py` 评分器骨架（可选） |
+| `lightdl_trial` | 跑一轮评分 + 记账 + git tag |
+| `lightdl_status` | 查进度 JSON |
+| `lightdl_finalize` | 唯一一次 holdout 揭盲 |
+| `lightdl_infer` | 训练后推理（单条 / 批量 / 交互） |
+| `lightdl_dashboard` | 起/复用 SwanLab 离线看板，返回可在 DSH 内嵌打开的 URL |
+
+## 安装
+
+```sh
+# 1) Python 运行时（包内 uv 隔离，不污染系统 Python）
+cd dsh-plugin-lightdl && uv sync && cd ..
+
+# 2) 把 bundle 装进 web profile
+dsh plugin --profile web add ./dsh-plugin-lightdl
+
+# 3) 启动（纯 profile，无需 --patch）
+dsh web --no-open
 ```
 
-## Usage
+终端会打印带 token 的地址，必须带 token 访问。设置里填模型 API key、选工作区，即可在会话里让模型调用 `lightdl_*` 工具；左侧「插件」页能看到 `@lightdl/tools`，可启用/禁用。
 
-```js
-const { hello } = require('@easy66666666/dsh-easy-train');
+## 训练曲线面板
 
-console.log(hello('world')); // Hello, world!
+不自研图表 UI，复用开源 SwanLab 离线看板 + DSH 内置「浏览器」右侧栏 tab：
+
+```
+harness.py trial → prepare.py 调 swanlab.log() → <实验>/swanlog/（离线文件）
+lightdl_dashboard → swanlab watch → http://127.0.0.1:5092
+返回链接 → 点击 → DSH 右侧「浏览器」tab（iframe）内嵌显示
 ```
 
-## Repository
+holdout 揭盲分不进 swanlog，只写 `summary.json`；看板只读，不碰账本。
 
-https://github.com/easy66666666/dsh-easy-train
+## 多租户隔离
+
+跨插件交互全部走 cordis 总线，不硬 import、不硬编码路径、不自己造轮子：
+
+- **工作区**：`ctx.workingDirectory.ensure(agent)` 取 session 可信目录，`subdir` 经 `ctx.fs.resolve()` + `ctx.fs.contains()` canonical 校验（与官方 `dsh-tool-fs` 同款），越界直接拒绝，并挡住符号链接逃逸。
+- **写面**：`ctx.sandboxPolicy.resolve()` + `ctx.sandbox.confine()` 把子进程写面收归工作区，与 account 的 `terminal-fenced` 同源。
+- **Skill**：`ctx.skills.registerProvider()` 标准注册；**引导**：`ctx.systemPrompt.section()` 注入；**子进程**：`ctx.subprocess.spawn()`；**工具**：`ctx.tools.register()`。
+- **产物**：所有脚本以实验目录为根，临时评分副本建在实验目录内——产物全部落在用户工作区，插件包无残留。
+
+`sandbox.confine` 依赖可用的沙箱后端（macOS `sandbox-exec` / Linux bubblewrap）。本机 headless 下的 `Operation not permitted` 是系统限制，官方 bash 工具与 account 终端围栏同样受影响；确认跳过时可设 `DSH_PERMISSION_MODE=danger-full-access`。
+
+## 开发
+
+```sh
+npm ci       # 根占位包依赖
+npm test     # 根包冒烟测试
+```
+
+改 `dsh-plugin-lightdl/` 后因为 pnpm 用 link 协议（符号链接），无需重装，重启 web 即可生效。插件版本随 tag 独立演进，不占用根 npm 包的 `v*` 发布流水线。
+
+## License
+
+MIT
