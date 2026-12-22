@@ -99,7 +99,7 @@ def main():
 
     print(f"实验骨架已建立：{exp}")
     print("下一步：按 program.md 第 0 节准备数据（自己读数据 / 切 holdout / 写 prepare.py），")
-    print("完成后运行 python3 harness.py init 盖章锁定，之后进入 trial 循环。")
+    print("完成后运行 harness.py init 盖章锁定，之后进入 trial 循环。")
     print("骨架不认识任何数据格式——data/ 与 .train-private/ 里放什么、怎么组织，全部由你决定。")
 
 

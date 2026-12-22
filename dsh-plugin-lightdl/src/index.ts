@@ -1,44 +1,69 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-skill'
-import type {} from '@deepseek-ai/dsh-system-prompt'
+import type {} from '@deepseek-ai/dsh-working-directory'
+import type {} from '@deepseek-ai/dsh-sandbox'
+import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import Schema from '@deepseek-ai/schemastery'
-import { defineTool } from '@deepseek-ai/dsh-tools'
-import { readFileSync } from 'node:fs'
+import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
+import { BUNDLED_SKILL_RANK, type SkillCandidate } from '@deepseek-ai/dsh-skill'
+import { parse as parseYaml } from 'yaml'
+import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
 export const name = 'lightdl-tools'
 
-// 依赖：tools 注册表 + subprocess 服务 + skills 注册表 + 系统提示词服务。
-export const inject = ['tools', 'subprocess', 'skills', 'systemPrompt']
+// 全部交互走 cordis 总线：注册表、子进程、技能、系统提示、工作区、沙箱策略、沙箱。
+// 不再自己解析 cwd、不再自己拼绝对路径、不再自己判定租户写面——这些都有现成服务。
+export const inject = [
+  'tools', 'subprocess', 'skills', 'systemPrompt',
+  'workingDirectory', 'sandboxPolicy', 'sandbox',
+]
 
-// 插件包自带的目录：按模块自身位置解析，不依赖任何绝对路径。
+// 插件包自带目录：按模块自身位置解析，不依赖任何绝对路径。
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BUNDLED_SCRIPTS = path.join(PACKAGE_ROOT, 'scripts')
+const BUNDLED_ASSETS = path.join(PACKAGE_ROOT, 'assets')
+
+// Python 运行时：优先用包内 uv 管理的 .venv（不污染系统 Python）。
+const VENV_PYTHON = process.platform === 'win32'
+  ? path.join(PACKAGE_ROOT, '.venv', 'Scripts', 'python.exe')
+  : path.join(PACKAGE_ROOT, '.venv', 'bin', 'python')
+function resolvePython(): string {
+  if (existsSync(VENV_PYTHON)) return VENV_PYTHON
+  return 'python3'
+}
 
 const SKILL_NAME = 'model-training'
-const SKILL_DESCRIPTION = '模型训练/微调/推理/实验管理时使用：传统轻量模型（分类、NER、检测、CV）与小参数 LLM 的 LoRA/QLoRA/SFT 微调。讲清 8 个 lightdl_* 工具这个菜单、实验骨架、三道护栏与目录约定。用户说「训练一个模型」「跑个实验」「CPU 微调」「部署推理」「看看训练到哪了」「收工」时加载。'
-const SKILL_FILE = path.join(PACKAGE_ROOT, 'skills', 'model-training', 'SKILL.md')
+const SKILL_PROVIDER = 'lightdl-tools'
+// description 由 SKILL.md frontmatter 提供（单一真相源），不在代码里重复一份。
+const SKILL_FILE = path.join(BUNDLED_ASSETS, SKILL_NAME, 'SKILL.md')
 
-/** 从 SKILL.md 的 YAML frontmatter 里取正文（frontmatter 只用于文件系统 provider，运行时注册用显式 description）。 */
-function readSkillBody(): string {
+/** 解析 SKILL.md：frontmatter 用公共 yaml 库（与官方 dsh-skill-office 同款），不手写解析器。 */
+function readSkill(): { description: string; content: string } {
   const raw = readFileSync(SKILL_FILE, 'utf8')
-  const m = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u.exec(raw)
-  return (m ? raw.slice(m[0].length) : raw).trim()
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(raw)
+  if (!frontmatter?.[1]) throw new Error(`lightdl-tools: ${SKILL_FILE} has no YAML frontmatter`)
+  const metadata: unknown = parseYaml(frontmatter[1])
+  const description = metadata && typeof metadata === 'object' && 'description' in metadata
+    ? (metadata as { description?: unknown }).description
+    : undefined
+  if (typeof description !== 'string' || description.length === 0) {
+    throw new Error(`lightdl-tools: ${SKILL_FILE} has no description`)
+  }
+  return { description, content: raw.slice(frontmatter[0].length).trim() }
 }
 
 export interface Config {
   scriptsDir: string
-  workspace: string
+  python: string
 }
 
-// 默认值写在 schema 里；不同部署可在 cordis.patch.yml 的 config 覆盖。
 export const Config: Schema<Config> = Schema.object({
   scriptsDir: Schema.string().default(BUNDLED_SCRIPTS),
-  workspace: Schema.string().default(process.cwd()),
+  python: Schema.string().default(resolvePython()),
 })
 
-/** 把一次 Python 脚本调用渲染成模型可读文本：stdout + 可选 stderr。 */
+/** 把一次 Python 脚本调用渲染成模型可读文本。 */
 function renderRun(_args: unknown, value: { ok: boolean; output: string; error?: string }) {
   const body = value.output.trim() || '(no output)'
   const tail = value.error ? `\n[stderr] ${value.error.trim()}` : ''
@@ -60,21 +85,43 @@ const RUN_OUTPUT = {
 
 export function apply(ctx: Context, config: Config) {
   const scriptsDir = config.scriptsDir
-  const defaultWorkspace = config.workspace
+  const pythonBin = config.python || resolvePython()
 
-  // ---- 配套 Skill：注册说明书，让模型在训练任务上知道"有这套骨架、该用这些工具" ----
-  // 内容随包发布，激活时读一次。rank 250（runtime），同名用户级技能会被它盖过，项目级仍可覆盖。
-  const skillBody = readSkillBody()
-  ctx.skills.register({
-    name: SKILL_NAME,
-    description: SKILL_DESCRIPTION,
-    source: 'runtime',
-    provider: 'lightdl-tools',
-    content: skillBody,
+  // ---- Skill：走 ctx.skills 标准 provider（source=bundled / rank=BUNDLED_SKILL_RANK / resourceBase / locator）----
+  // 说明书随包发布，frontmatter 单一真相源，沿用官方 dsh-skill-office 的 registerProvider 模式。
+  ctx.skills.registerProvider(control => {
+    const skill = readSkill()
+    const directory = path.join(BUNDLED_ASSETS, SKILL_NAME)
+    const candidate: SkillCandidate = {
+      name: SKILL_NAME,
+      description: skill.description,
+      invocation: { modelInvocable: true, userInvocable: true },
+      provider: SKILL_PROVIDER,
+      source: 'bundled',
+      rank: BUNDLED_SKILL_RANK,
+      resourceBase: { kind: 'directory', path: directory.split(path.sep).join('/') },
+      locator: SKILL_FILE,
+    }
+    return {
+      name: SKILL_PROVIDER,
+      async list() {
+        return { candidates: [candidate], complete: true }
+      },
+      async get() {
+        try {
+          const fresh = readSkill()
+          return { name: candidate.name, description: fresh.description, invocation: candidate.invocation,
+            source: candidate.source, provider: candidate.provider, resourceBase: candidate.resourceBase,
+            content: fresh.content }
+        } catch (error) {
+          control.invalidate()
+          throw error
+        }
+      },
+    }
   })
 
-  // 常驻引导段：让模型从第一轮就知道"训练任务先加载 model-training 技能"，
-  // 不必等它自己猜到有个 skill 可用。order 121 = persona 之后、策略/工具之前。
+  // 常驻引导段：让模型从第一轮就知道"训练任务先加载 model-training 技能"。走 ctx.systemPrompt 总线。
   ctx.systemPrompt.section({
     name: 'lightdl:bootstrap',
     order: 121,
@@ -86,24 +133,53 @@ export function apply(ctx: Context, config: Config) {
     interpolate: false,
   })
 
-  console.log('[lightdl-tools] plugin loaded; scriptsDir=' + scriptsDir + '; skill=' + SKILL_NAME)
+  console.log('[lightdl-tools] plugin loaded; scriptsDir=' + scriptsDir + '; skill=' + SKILL_NAME + '; python=' + pythonBin)
 
   /**
-   * 通用执行器：用 ctx.subprocess 跑一个 Python 脚本，收集有界输出。
-   * - script: 脚本文件名（相对 scriptsDir）
-   * - positional: 前缀位置参数，如 harness.py 的子命令 ['trial']
-   * - flags: --key value 形式的命名参数
-   * - cwd: 子进程工作目录（默认 defaultWorkspace）
-   * 工具脚本是单一真相源；本插件只做"注册 + 转发参数 + 回传输出"，零编排。
+   * 解析本次调用的可信工作目录与沙箱策略——全部走总线，不信任模型传来的路径：
+   * - cwd 来自 ctx.workingDirectory.ensure(agent)，即 account 工作区闸校验过的 session 目录；
+   * - 可选 subdir 只能是该目录下的相对子路径，且经 containment 校验（防越权写出租户 roots）；
+   * - 写面由 ctx.sandboxPolicy.resolve + ctx.sandbox.confine 收归（与 account 的 terminal-fenced 同源）。
+   */
+  async function resolveExec(exec: { agent?: unknown; signal: AbortSignal }, subdir?: string) {
+    const agent = exec.agent as Parameters<typeof ctx.workingDirectory.ensure>[0] | undefined
+    if (agent === undefined) {
+      throw new ToolArgsError(['lightdl: no agent in tool context; cannot resolve a tenant-safe workspace'])
+    }
+    const root = await ctx.workingDirectory.ensure(agent, exec.signal)
+    let cwd = root
+    if (subdir) {
+      if (path.isAbsolute(subdir)) {
+        throw new ToolArgsError(['lightdl: subdir must be relative to the session workspace'])
+      }
+      cwd = path.resolve(root, subdir)
+      if (cwd !== root && !cwd.startsWith(root + path.sep)) {
+        throw new ToolArgsError(['lightdl: subdir escapes the session workspace'])
+      }
+    }
+    const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
+    return { cwd, policy }
+  }
+
+  /**
+   * 通用执行器：用 ctx.subprocess 跑一个 Python 脚本，argv 经 ctx.sandbox.confine 收归写面。
+   * - script: 脚本文件名（相对 scriptsDir，包内资产，非模型可控）
+   * - positional/flags: 工具自己拼的确定性参数，不来自任意路径
+   * - subdir: 相对 session 工作区的实验子目录（可选，经 containment 校验）
    */
   async function runScript(
     script: string,
     positional: string[],
     flags: Record<string, string | number | boolean | undefined>,
-    exec: { signal: AbortSignal },
-    cwd?: string,
+    exec: { agent?: unknown; signal: AbortSignal },
+    subdir?: string,
+    cwdFlag?: string,
   ) {
-    const argv: string[] = ['python3', `${scriptsDir}/${script}`, ...positional]
+    const { cwd, policy } = await resolveExec(exec, subdir)
+    let argv: string[] = [pythonBin, `${scriptsDir}/${script}`, ...positional]
+    // 某些脚本（setup_experiment.py）需要显式 --workspace：这里注入的是总线解析出的可信 cwd，
+    // 绝不使用模型传来的绝对路径，因此仍受租户工作区闸约束。
+    if (cwdFlag) argv.push(`--${cwdFlag}`, cwd)
     for (const [k, v] of Object.entries(flags)) {
       if (v === undefined || v === '') continue
       if (typeof v === 'boolean') {
@@ -112,9 +188,13 @@ export function apply(ctx: Context, config: Config) {
         argv.push(`--${k}`, String(v))
       }
     }
+    // 写面收归：复用沙箱服务，与终端围栏同源。danger-full-access 时无需包装。
+    if (policy.mode !== 'danger-full-access') {
+      argv = (await ctx.sandbox.confine(argv, { ...policy, mode: policy.mode }, exec.signal)).argv
+    }
     const handle = ctx.subprocess.spawn({
       argv,
-      cwd: cwd || defaultWorkspace,
+      cwd,
       stdio: {
         stdin: 'ignore',
         stdout: { maxBytes: 256 * 1024 },
@@ -124,21 +204,20 @@ export function apply(ctx: Context, config: Config) {
       signal: exec.signal,
     })
     const { exitCode } = await handle.done
-    // readFrom() 返回 { text, nextOffset, lossy, spillPath? }，必须取 .text——
-    // 直接把对象塞进 output 会触发工具的 string schema 校验错误。
+    // readFrom() 返回 { text, nextOffset, lossy, spillPath? }，取 .text。
     const stdout = handle.collected.stdout?.readFrom(0).text ?? ''
     const stderr = handle.collected.stderr?.readFrom(0).text ?? ''
     return { ok: exitCode === 0, output: stdout, error: stderr }
   }
 
-  // ---- 工具菜单：与 Python 脚本一一对应，无顺序、无编排 ----
+  // ---- 工具菜单：与 Python 脚本一一对应，无顺序、无编排。路径参数一律相对 session 工作区 ----
 
   ctx.tools.register(defineTool({
     name: 'lightdl_setup_experiment',
     description:
       'Create a new LightDL experiment skeleton: an isolated git repo with empty data/, artifacts/, a private holdout dir and scorer/ledger scaffolding. Format-agnostic — does not parse data. Use when starting a training task.',
     parameters: {
-      workspace: { type: 'string', description: 'Absolute workspace path (defaults to configured workspace)' },
+      subdir: { type: 'string', description: 'Experiment parent dir relative to the session workspace (default workspace root)' },
       name: { type: 'string', required: true, description: 'Experiment name, e.g. exp-001' },
       target: { type: 'number', description: 'Target score, default 0.9' },
       metric: { type: 'string', description: 'Metric name for ledger display, e.g. f1/accuracy/mae' },
@@ -149,14 +228,13 @@ export function apply(ctx: Context, config: Config) {
     output: RUN_OUTPUT,
     async execute(args, exec) {
       return runScript('setup_experiment.py', [], {
-        workspace: args.workspace || defaultWorkspace,
         name: args.name,
         target: args.target,
         metric: args.metric,
         'max-trials': args.max_trials,
         'budget-minutes': args.budget_minutes,
         note: args.note,
-      }, exec)
+      }, exec, args.subdir, 'workspace')
     },
   }))
 
@@ -165,7 +243,8 @@ export function apply(ctx: Context, config: Config) {
     description:
       'Format-agnostic mechanical dataset splitter: split a source dir into data/train, data/valid and private holdout by file/line/block. Does not guess format. Optional — the agent may write its own split.',
     parameters: {
-      src: { type: 'string', required: true, description: 'Source directory to split' },
+      cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
+      src: { type: 'string', required: true, description: 'Source directory to split (relative to experiment dir)' },
       unit: { type: 'string', description: 'Split unit: file | line | block (default file)' },
       ext: { type: 'string', description: 'File extension filter, e.g. .jsonl' },
       'block-sep': { type: 'string', description: 'Block separator for unit=block ("" = blank line)' },
@@ -183,7 +262,7 @@ export function apply(ctx: Context, config: Config) {
         'group-by': args['group-by'],
         ratio: args.ratio,
         seed: args.seed,
-      }, exec)
+      }, exec, args.cwd)
     },
   }))
 
@@ -192,7 +271,7 @@ export function apply(ctx: Context, config: Config) {
     description:
       'Generate a prepare.py scorer skeleton with TODOs. Optional — the agent may write prepare.py directly. The scorer is the judge: it imports train.predict, computes a deterministic metric and prints SCORE_F1=<float>.',
     parameters: {
-      cwd: { type: 'string', description: 'Experiment directory to generate prepare.py in' },
+      cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
       metric: { type: 'string', description: 'f1 | accuracy | mae | rmse | custom' },
       task: { type: 'string', description: 'classification | sequence_label | regression | custom' },
     },
@@ -210,7 +289,7 @@ export function apply(ctx: Context, config: Config) {
     description:
       'Run one scored trial: isolated evaluation of the current train.py by prepare.py, verify the score, append to the ledger and tag a git commit. Call after changing train.py. All parameters optional. Holdout is NOT revealed here.',
     parameters: {
-      cwd: { type: 'string', description: 'Experiment directory (defaults to configured workspace)' },
+      cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
       model: { type: 'string', description: 'Model name for this trial' },
       change: { type: 'string', description: 'What changed this round' },
       reason: { type: 'string', description: 'Why this change was made' },
@@ -236,7 +315,7 @@ export function apply(ctx: Context, config: Config) {
     description:
       'Read current experiment progress as JSON: experiment id, status, best score, trial count, holdout-revealed flag, recent trials and decisions. Use when the user asks for progress or to restore context.',
     parameters: {
-      cwd: { type: 'string', description: 'Experiment directory (defaults to configured workspace)' },
+      cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
     },
     output: RUN_OUTPUT,
     async execute(args, exec) {
@@ -249,7 +328,7 @@ export function apply(ctx: Context, config: Config) {
     description:
       'Finish the experiment: the ONE-TIME holdout reveal. Injects the isolated holdout, computes the final score, writes the conclusion and locks the experiment. Only call when actually done — holdout can be revealed once.',
     parameters: {
-      cwd: { type: 'string', description: 'Experiment directory (defaults to configured workspace)' },
+      cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
       conclusion: { type: 'string', required: true, description: 'One-line conclusion: succeeded/failed, blocker, next step' },
     },
     output: RUN_OUTPUT,
@@ -265,10 +344,10 @@ export function apply(ctx: Context, config: Config) {
     description:
       'Run inference with the trained model: single item, batch file, or interactive. Loads weights from artifacts/ and calls the agent-written predict(row). Model deployment / serving tool.',
     parameters: {
-      cwd: { type: 'string', description: 'Experiment directory (defaults to configured workspace)' },
+      cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
       input: { type: 'string', description: 'Single JSON input, e.g. {"text":"..."}' },
-      input_file: { type: 'string', description: 'Batch input file (jsonl)' },
-      output_file: { type: 'string', description: 'Batch output file' },
+      input_file: { type: 'string', description: 'Batch input file relative to experiment dir (jsonl)' },
+      output_file: { type: 'string', description: 'Batch output file relative to experiment dir' },
       module: { type: 'string', description: 'Module exposing predict(row), e.g. predict.py' },
       line_format: { type: 'string', description: 'json | raw (default json)' },
     },
@@ -289,7 +368,7 @@ export function apply(ctx: Context, config: Config) {
     description:
       'Start (or reuse) the local SwanLab offline dashboard for this experiment and print its URL (PANEL_URL=http://127.0.0.1:<port>/). Reply with that link: clicking it opens the dashboard inside the DSH right-sidebar browser tab (iframe). Use after at least one trial exists.',
     parameters: {
-      cwd: { type: 'string', description: 'Experiment directory (defaults to configured workspace)' },
+      cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
       port: { type: 'number', description: 'Dashboard port, default 5092' },
     },
     output: RUN_OUTPUT,

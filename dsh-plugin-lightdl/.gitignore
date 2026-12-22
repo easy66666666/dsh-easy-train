@@ -1,0 +1,10 @@
+# uv 管理的 Python 运行时：本地生成，不随包分发
+# 装机后由 `uv sync` 依据 pyproject.toml + uv.lock 重建，保证依赖隔离、不污染系统 Python。
+.venv/
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store

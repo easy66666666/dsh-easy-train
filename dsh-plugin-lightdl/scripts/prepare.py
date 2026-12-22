@@ -25,7 +25,8 @@ import os
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+# 实验根 = 当前工作目录（评分时在临时副本内以 cwd=副本 运行，产物/数据都在工作区内）。
+ROOT = Path.cwd().resolve()
 FOLDS = 5
 DATA = ROOT / "data"
 

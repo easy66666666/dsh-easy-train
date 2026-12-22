@@ -9,6 +9,8 @@ description: 当用户要做模型训练、微调、推理、评估或实验管�
 
 在 DSH 里，这套能力由 `@lightdl/tools` 插件提供：8 个 `lightdl_*` 工具是菜单，本技能是说明书。开工前先扫一眼工具清单，任务匹配就用它们建实验骨架，不要另起炉灶写一套没有账本、没有隔离的临时训练脚本。
 
+工具脚本跑在插件包内 uv 管理的 `.venv` 里（swanlab 等依赖隔离于此，不装进系统 Python）；你用 `lightdl_*` 工具时无需关心解释器，链路上 `prepare.py` / `swanlab watch` 会自动继承同一个 venv。若你自己写训练脚本且需要额外依赖，用 `uv pip install <pkg>` 装进该 venv，不要污染全局。
+
 ## 核心原则
 
 - **控制流归你**：读 `program.md`，自己决定下一步切数据、改模型、跑 trial、推理还是收工。工具菜单里没有"必须先做 A 再做 B"。
@@ -89,7 +91,7 @@ description: 当用户要做模型训练、微调、推理、评估或实验管�
 
 改 `prepare.py` / `data/` 会被拦（产物 `artifacts/` 不锁，可跨轮更新——重训出新权重是正常的）。伪造分数、读 holdout 会让实验不可信。
 
-**注意**：手动跑 `python3 prepare.py` 自测不计账、不进 git、无血缘、不受预算管。调 `lightdl_trial` 才会被记录——但何时调、调几次，由你决定。
+**注意**：手动跑 `prepare.py` 自测不计账、不进 git、无血缘、不受预算管。调 `lightdl_trial` 才会被记录——但何时调、调几次，由你决定。
 
 ## 小参数量 LLM 微调（CPU 可跑 / GPU 加速）
 

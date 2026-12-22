@@ -19,7 +19,8 @@
 import argparse
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+# 实验根 = 当前工作目录（插件 spawn 时设为实验目录，生成的 prepare.py 落在工作区内）。
+ROOT = Path.cwd().resolve()
 
 METRIC_HINT = {
     "f1": "分类/序列标注的 F1（序列标注用 span-level F1）",
@@ -105,7 +106,8 @@ import os
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+# 实验根 = 当前工作目录（评分时在临时副本内以 cwd=副本 运行，数据/产物都在工作区内）。
+ROOT = Path.cwd().resolve()
 DATA = ROOT / "data"
 ART = Path(os.environ.get("ARTIFACTS_DIR", ROOT / "artifacts"))
 

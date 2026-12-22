@@ -25,7 +25,10 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+# 实验根目录 = 子进程 cwd（插件 spawn 时设为实验目录；手动跑时 cwd 也在实验目录）。
+# 关键：不能用 __file__ —— 插件从插件包的 scripts/ 加载本脚本，__file__ 会指向插件包，
+# 那样 journal/config/data/swanlog 全写进插件包，脱离用户工作区。cwd 才是唯一的实验根。
+ROOT = Path.cwd().resolve()
 PRIVATE = ROOT.parent / ".train-private"
 JOURNAL = ROOT / "journal"
 DATA = ROOT / "data"
@@ -130,7 +133,8 @@ def run_in_clean_copy(c, swan_run=None):
     swanlog/（而非临时副本，否则副本一删曲线就没了），run 名带轮次。
     prepare.py 用不用这些变量由它自己决定——骨架只提供出口，不强制。
     """
-    tmp = Path(tempfile.mkdtemp(prefix="train-trial-"))
+    # 临时副本建在实验目录内（而非系统 /tmp），保证所有产物都在工作区下；用完即删。
+    tmp = Path(tempfile.mkdtemp(prefix="train-trial-", dir=ROOT))
     try:
         copy_sandbox(tmp)
         # 注入整个隔离目录，不约定文件名/格式；由 prepare.py 自己决定读哪个文件
@@ -350,7 +354,7 @@ def cmd_finalize(args):
     s = load_summary(exp_id)
     if s["status"] != "running":
         raise Guardrail(f"实验已 {s['status']}，无需 finalize")
-    tmp = Path(tempfile.mkdtemp(prefix="train-final-"))
+    tmp = Path(tempfile.mkdtemp(prefix="train-final-", dir=ROOT))
     try:
         copy_sandbox(tmp)
         env = {**os.environ, "HOLDOUT_DIR": str(PRIVATE),

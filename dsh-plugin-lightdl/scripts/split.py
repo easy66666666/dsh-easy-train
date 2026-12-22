@@ -38,7 +38,8 @@ import re
 import shutil
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+# 实验根 = 当前工作目录（插件 spawn 时设为实验目录，切出的数据都在工作区内）。
+ROOT = Path.cwd().resolve()
 
 
 def collect_units(src, unit, ext, block_sep):

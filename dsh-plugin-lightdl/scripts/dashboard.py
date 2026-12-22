@@ -2,13 +2,14 @@
 """为当前实验启动/复用 SwanLab 离线看板（swanlab watch），打印可在 DSH 内嵌浏览器 tab 打开的 URL。
 
 用法（在实验目录内运行，或由 DSH 工具以 cwd=实验目录 调用）：
-  python3 dashboard.py [--port 5092] [--swanlog swanlog]
+  <venv>/bin/python dashboard.py [--port 5092] [--swanlog swanlog]
+  （DSH 工具会用插件包内 uv 管理的 .venv 解释器；swanlab 从该 venv 加载，不碰系统 Python）
 
 行为：
 - 读当前目录下的 swanlog/（harness.py trial 每轮由 prepare.py 写入 SwanLab 离线日志）
 - 该端口已有服务在响应 → 直接复用并打印 URL（幂等，可反复调用）
-- 否则后台启动 `python3 -m swanlab watch <swanlog> -p <port>`（新会话/独立进程组，
-  不随本次工具调用结束被带杀），等待 HTTP 200 后打印 URL
+- 否则后台启动 `sys.executable -m swanlab watch <swanlog> -p <port>`（用当前 venv 解释器，
+  新会话/独立进程组，不随本次工具调用结束被带杀），等待 HTTP 200 后打印 URL
 - 输出最后一行固定为 PANEL_URL=<url>，供 agent / 插件解析
 
 看板本身是 SwanLab 自带的开源前端（不自研 UI）；DSH 侧通过内置右侧栏「浏览器」tab
