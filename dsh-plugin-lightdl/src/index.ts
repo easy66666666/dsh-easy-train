@@ -1,22 +1,25 @@
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
 
 export const name = 'lightdl-tools'
 
 // 依赖：tools 注册表 + subprocess 服务（由 profile 的 subprocess-local 提供）
 export const inject = ['tools', 'subprocess']
 
+// 插件包自带的 scripts/ 目录：按模块自身位置解析，不依赖任何绝对路径。
+const BUNDLED_SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts')
+
 export interface Config {
   scriptsDir: string
   workspace: string
 }
 
-// 默认值写在 schema 里；不同部署可在 cordis.yml 的 config 覆盖。
+// 默认值写在 schema 里；不同部署可在 cordis.patch.yml 的 config 覆盖。
 export const Config: Schema<Config> = Schema.object({
-  scriptsDir: Schema.string().default(
-    process.env.HOME + '/.workbuddy/skills/model-training/scripts',
-  ),
+  scriptsDir: Schema.string().default(BUNDLED_SCRIPTS),
   workspace: Schema.string().default(process.cwd()),
 })
 
@@ -236,6 +239,20 @@ export function apply(ctx: Context, config: Config) {
         module: args.module,
         'line-format': args.line_format,
       }, exec, args.cwd)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'lightdl_dashboard',
+    description:
+      'Start (or reuse) the local SwanLab offline dashboard for this experiment and print its URL (PANEL_URL=http://127.0.0.1:<port>/). Reply with that link: clicking it opens the dashboard inside the DSH right-sidebar browser tab (iframe). Use after at least one trial exists.',
+    parameters: {
+      cwd: { type: 'string', description: 'Experiment directory (defaults to configured workspace)' },
+      port: { type: 'number', description: 'Dashboard port, default 5092' },
+    },
+    output: RUN_OUTPUT,
+    async execute(args, exec) {
+      return runScript('dashboard.py', [], { port: args.port }, exec, args.cwd)
     },
   }))
 }

@@ -3,10 +3,17 @@
 #   profile package.json 的 dsh.profile.bundles 声明 @lightdl/tools
 #   -> bundleManifest 读本文件的 dsh.bundle.patch
 #   -> loader 按包名解析 src/index.ts（node_modules/@lightdl/tools 由 pnpm 建符号链接）
-# config 里的 scriptsDir / workspace 可按需改。
+#
+# 不写绝对路径：config 留空时用插件 schema 默认值——
+#   scriptsDir = <本包>/scripts（按模块自身位置解析）
+#   workspace  = 启动 dsh 时的工作目录（process.cwd()）
+# 确需覆盖时在 lightdl 行下加 config: { scriptsDir: ..., workspace: ... }。
 - insert:
     - id: lightdl
       name: '@lightdl/tools'
-      config:
-        scriptsDir: '/Users/zj/.workbuddy/skills/model-training/scripts'
-        workspace: '/Users/zj/work/study/深挖dsh'
+
+# 启用 DSH 内置「浏览器」右侧栏 tab（web profile 默认禁用；desktop 默认启用）。
+# 训练曲线看板（SwanLab 离线看板 swanlab watch 的本地页面）就嵌在这个 tab 里，
+# 不自研任何 UI 代码。见 README「面板」一节。
+- id: ui-sidebar-browser
+  disabled: false

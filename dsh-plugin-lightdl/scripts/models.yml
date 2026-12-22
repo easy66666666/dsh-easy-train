@@ -1,0 +1,9 @@
+# 候选表：从简到繁。模型不设限，用户点名的排最前。
+# agent 可自主跳过或换序，但要在 reason 里写理由。
+tabular_clf: [logreg, lightgbm, xgboost]
+ner: [textcnn_crf, bert_finetune]
+text_clf: [fasttext, textcnn, bert]
+detect: [yolov8n, yolov8s, mmdet]
+# 小参数量 LLM 微调：从能在 16G 内存 CPU 上跑起来的起步，到有 GPU 再上更大的。
+# 只是候选参考，不设限；用户点名的模型排最前，agent 可自主跳过或换序并写明理由。
+llm_sft: [qwen2.5-0.5b-lora, smollm2-135m-lora, qwen2.5-1.5b-lora, llama3.2-1b-lora]

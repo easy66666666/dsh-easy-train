@@ -10,45 +10,42 @@
 
 ## 文件
 
-- `src/index.ts` — 插件主体：导出 `apply(ctx)`、`inject=['tools','subprocess']`、7 个 `defineTool` 工具。
+- `src/index.ts` — 插件主体：导出 `apply(ctx)`、`inject=['tools','subprocess']`、8 个 `defineTool` 工具。
 - `package.json` — bundle 清单：包名 `@lightdl/tools`，`dsh.bundle.patch` 指向下面的 patch。
-- `cordis.patch.yml` — bundle patch：以包名 `@lightdl/tools` 声明 row，并配置 `scriptsDir` / `workspace`。
-- `node_modules` — 指向 `../.dsh-runtime/node_modules` 的符号链接（让 ESM 能解析 `@deepseek-ai/*`）。
+- `cordis.patch.yml` — bundle patch：以包名 `@lightdl/tools` 声明 row（不写绝对路径，默认用 schema 默认值），并启用 DSH 内置「浏览器」右侧栏 tab。
+- `scripts/` — 插件自带的 Python 工具脚本（`harness.py`、`prepare.py`、`split.py`、`make_scorer.py`、`infer.py`、`dashboard.py` 等），默认 `scriptsDir` 按模块自身位置解析到 `<包目录>/scripts`，不需要任何绝对路径。
+- `node_modules` — 本地开发时指向 DSH runtime 的 node_modules 的符号链接（让 ESM 能解析 `@deepseek-ai/*`），不进 git。
 
-## 运行环境（本机已备好）
+## 运行环境
 
-DSH CLI 要求 Node ≥24.22.3，本机系统 node 是 v22。用工作区本地 node 24，不碰系统/brew/root 目录：
+DSH CLI 要求 Node ≥24.22.3 和 pnpm（`dsh plugin` 会转发给 pnpm）。下文用环境变量指代路径，按本机实际填写：
 
-- Node 24 + DSH CLI：`/Users/zj/work/study/深挖dsh/.dsh-runtime/`（node v24.24.0，dsh 0.3.0-rc.4）
-- 独立 DSH_HOME：`/Users/zj/work/study/深挖dsh/.dsh-runtime/dsh-home`（避开 root 建的 `~/.dsh`）
-- 独立 npm cache：`/tmp/npmcache-zj`（避开 root 占用的 `~/.npm`）
+```bash
+export DSH_RUNTIME=~/.dsh-runtime          # 放了 node/dsh CLI 的目录（dsh 与 pnpm 在其 node_modules/.bin）
+export DSH_HOME=$DSH_RUNTIME/dsh-home      # 独立 DSH 配置目录（可选，默认 ~/.dsh）
+export PATH="$DSH_RUNTIME/node_modules/.bin:$PATH"
+```
 
 ## 安装（一次性，已完成）
 
 bundle 通过 `dsh plugin add` 装进 web profile，会同时写入 `dependencies` 和 `dsh.profile.bundles`：
 
 ```bash
-DIR=/Users/zj/work/study/深挖dsh/.dsh-runtime
-export PATH="$DIR/node_modules/.bin:$PATH"   # 含 pnpm 10.34.10（dsh plugin 转发给 pnpm）
-export DSH_HOME="$DIR/dsh-home"
-dsh plugin --profile web add /Users/zj/work/study/深挖dsh/dsh-plugin-lightdl
+dsh plugin --profile web add ./dsh-plugin-lightdl        # 本地目录
 # 卸载：dsh plugin --profile web remove @lightdl/tools
 ```
 
-改了 `src/index.ts` 或 `cordis.patch.yml` 后因为 pnpm 用的是 link 协议（符号链接），无需重装，重启 web 即可。
+（`dsh plugin` 转发参数给 pnpm；`./dsh-plugin-lightdl` 可换成任意本机路径。）改了 `src/index.ts` 或 `cordis.patch.yml` 后因为 pnpm 用的是 link 协议（符号链接），无需重装，重启 web 即可。
 
 ## 启动（纯 profile，无需 --patch）
 
 ```bash
-DIR=/Users/zj/work/study/深挖dsh/.dsh-runtime
-export PATH="$DIR/node_modules/.bin:$PATH"
-export DSH_HOME="$DIR/dsh-home"
 dsh web --no-open
 ```
 
 终端会打印带 token 的地址（如 `http://127.0.0.1:3080/?token=xxx`），**必须带 token 访问**，否则 401。设置里填 DeepSeek API key，选工作区，即可在会话里让模型调用 `lightdl_*` 工具。插件页（左侧「插件」）能看到 `@lightdl/tools`。
 
-## 工具菜单（7 个，与 Python 脚本一一对应）
+## 工具菜单（8 个，与 Python 脚本一一对应）
 
 | 工具 | Python 脚本 | 作用 |
 |---|---|---|
@@ -59,11 +56,33 @@ dsh web --no-open
 | `lightdl_status` | harness.py status | 查进度 JSON |
 | `lightdl_finalize` | harness.py finalize | 唯一一次 holdout 揭盲 |
 | `lightdl_infer` | infer.py | 训练后推理（单条/批量/交互） |
+| `lightdl_dashboard` | dashboard.py | 起/复用 SwanLab 离线看板，返回可在 DSH 内嵌打开的 URL |
 
-Python 脚本是单一真相源（在 `~/.workbuddy/skills/model-training/scripts/`），本插件只做"注册 + 转发参数 + 回传输出"。训练曲线走 SwanLab 离线看板（`swanlab watch swanlog/`），不再自研 UI。
+Python 脚本是单一真相源（随包放在 `scripts/`，也在 WorkBuddy 技能 `~/.workbuddy/skills/model-training/scripts/` 有一份），本插件只做"注册 + 转发参数 + 回传输出"。
+
+## 面板：训练曲线如何作为 UI 直接显示在 DSH 里
+
+不自研任何图表 UI，全部复用开源 SwanLab 看板 + DSH 内置能力：
+
+```
+harness.py trial → prepare.py 调 swanlab.log() → <实验>/swanlog/（离线文件）
+                                                   │
+        lightdl_dashboard（dashboard.py）→ swanlab watch → http://127.0.0.1:5092
+                                                   │
+                        返回链接 → 点开 → DSH 右侧「浏览器」tab（iframe）内嵌显示
+```
+
+1. **数据**：`harness.py trial` 给评分器注入 `LIGHTDL_SWAN_*`，`prepare.py` 的 `metric_logger()` 用 `swanlab.log()` 把每折指标写进 `<实验>/swanlog/`（SwanLab 离线格式，不联网）。
+2. **服务**：模型调用 `lightdl_dashboard` → `dashboard.py` 后台拉起 `swanlab watch <实验>/swanlog -p 5092`（已运行则复用）→ 输出 `PANEL_URL=http://127.0.0.1:5092/`。
+3. **显示**：模型把 URL 贴进聊天；DSH 聊天默认 `linkOpening=sidebar`，且本 bundle 的 patch 启用了内置 `ui-sidebar-browser`（web profile 默认禁用，`disabled: false`）→ 点击链接就在右侧边栏的「浏览器」tab 里以 iframe 打开 SwanLab 看板。
+   - 也可以手动：右侧栏 `+` → 「浏览器」→ 输入 `http://127.0.0.1:5092`。
+   - swanlab watch 页面无 `X-Frame-Options` / CSP frame 限制（已实测），可正常 iframe 嵌入；DSH 侧 sandbox 允许脚本与同源。
+4. **边界**：holdout 揭盲分不进 swanlog，只写 `summary.json`；看板只读，不碰账本。
+
+> 后续可选：写一个小 client 插件注册专属 `sidebarRight` tab 类型（`ctx.sidebarRightTabs.register`）把看板嵌成「训练面板」固定 tab，或往 `sessionPanel` 加一个指标分栏；当前用内置浏览器 tab 已能达到同样效果，零自研 UI。
 
 ## 配置
 
-`cordis.patch.yml` 的 `config` 可改：
-- `scriptsDir` — Python 脚本目录
-- `workspace` — 默认工作目录（各工具的 `cwd` 参数可覆盖）
+`cordis.patch.yml` 的 `lightdl` 行可加 `config` 覆盖，默认（留空时）：
+- `scriptsDir` — Python 脚本目录，默认 `<包目录>/scripts`
+- `workspace` — 默认工作目录，默认 `process.cwd()`（各工具的 `cwd` 参数可覆盖）
