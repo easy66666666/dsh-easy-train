@@ -1,16 +1,31 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-skill'
+import type {} from '@deepseek-ai/dsh-system-prompt'
 import Schema from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
 export const name = 'lightdl-tools'
 
-// 依赖：tools 注册表 + subprocess 服务（由 profile 的 subprocess-local 提供）
-export const inject = ['tools', 'subprocess']
+// 依赖：tools 注册表 + subprocess 服务 + skills 注册表 + 系统提示词服务。
+export const inject = ['tools', 'subprocess', 'skills', 'systemPrompt']
 
-// 插件包自带的 scripts/ 目录：按模块自身位置解析，不依赖任何绝对路径。
-const BUNDLED_SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts')
+// 插件包自带的目录：按模块自身位置解析，不依赖任何绝对路径。
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const BUNDLED_SCRIPTS = path.join(PACKAGE_ROOT, 'scripts')
+
+const SKILL_NAME = 'model-training'
+const SKILL_DESCRIPTION = '模型训练/微调/推理/实验管理时使用：传统轻量模型（分类、NER、检测、CV）与小参数 LLM 的 LoRA/QLoRA/SFT 微调。讲清 8 个 lightdl_* 工具这个菜单、实验骨架、三道护栏与目录约定。用户说「训练一个模型」「跑个实验」「CPU 微调」「部署推理」「看看训练到哪了」「收工」时加载。'
+const SKILL_FILE = path.join(PACKAGE_ROOT, 'skills', 'model-training', 'SKILL.md')
+
+/** 从 SKILL.md 的 YAML frontmatter 里取正文（frontmatter 只用于文件系统 provider，运行时注册用显式 description）。 */
+function readSkillBody(): string {
+  const raw = readFileSync(SKILL_FILE, 'utf8')
+  const m = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u.exec(raw)
+  return (m ? raw.slice(m[0].length) : raw).trim()
+}
 
 export interface Config {
   scriptsDir: string
@@ -46,7 +61,32 @@ const RUN_OUTPUT = {
 export function apply(ctx: Context, config: Config) {
   const scriptsDir = config.scriptsDir
   const defaultWorkspace = config.workspace
-  console.log('[lightdl-tools] plugin loaded; scriptsDir=' + scriptsDir)
+
+  // ---- 配套 Skill：注册说明书，让模型在训练任务上知道"有这套骨架、该用这些工具" ----
+  // 内容随包发布，激活时读一次。rank 250（runtime），同名用户级技能会被它盖过，项目级仍可覆盖。
+  const skillBody = readSkillBody()
+  ctx.skills.register({
+    name: SKILL_NAME,
+    description: SKILL_DESCRIPTION,
+    source: 'runtime',
+    provider: 'lightdl-tools',
+    content: skillBody,
+  })
+
+  // 常驻引导段：让模型从第一轮就知道"训练任务先加载 model-training 技能"，
+  // 不必等它自己猜到有个 skill 可用。order 121 = persona 之后、策略/工具之前。
+  ctx.systemPrompt.section({
+    name: 'lightdl:bootstrap',
+    order: 121,
+    text: [
+      'LightDL training workflow is available in this session.',
+      'When the user asks to train, fine-tune, evaluate, deploy inference for a model, or asks about experiment progress/results, call the `skill` tool with name "model-training" FIRST, then follow its guidance and use the `lightdl_*` tools (setup_experiment / split / make_scorer / trial / status / infer / dashboard / finalize).',
+      'Do not skip the experiment skeleton: an isolated git repo, a deterministic prepare.py scorer, recorded trials, and a single holdout reveal at finalize. Tools are a menu you choose from — no fixed order — but the three guardrails (scoring isolation, budget cap, result verification) are enforced by code.',
+    ].join('\n'),
+    interpolate: false,
+  })
+
+  console.log('[lightdl-tools] plugin loaded; scriptsDir=' + scriptsDir + '; skill=' + SKILL_NAME)
 
   /**
    * 通用执行器：用 ctx.subprocess 跑一个 Python 脚本，收集有界输出。

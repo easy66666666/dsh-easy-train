@@ -1,16 +1,20 @@
 # LightDL DSH 插件
 
-把 LightDL 训练助手的 Python 工具封装成 DSH 工具插件。模型在 DSH 会话里直接调用这些工具跑训练实验——**工具菜单，无编排、无状态机**，控制流归模型。
+把 LightDL 训练助手封装成 DSH bundle：**8 个 `lightdl_*` 工具（菜单）+ 1 个 `model-training` Skill（说明书）+ 1 段常驻引导**。模型在 DSH 会话里自己决定用哪个工具、什么顺序——**无编排、无状态机**，控制流归模型。
+
+工具让模型"能动手"，Skill 让模型"知道这类任务有这套骨架、该用这些工具"。两者随同一个 bundle 分发，装着插件就自带说明书，不依赖外部 WorkBuddy 技能。
 
 ## 状态
 
-- 已验证：作为**正规 bundle** 装进 `web` profile，纯 profile（不带 `--patch`）启动即加载成功（终端打印 `[lightdl-tools] plugin loaded`），Web UI 正常起在 `http://127.0.0.1:3080`。`--dump-config` 里本插件作为独立层 `# == @lightdl/tools` 出现。
+- 已验证：作为**正规 bundle** 装进 `web` profile，纯 profile（不带 `--patch`）启动即加载成功（终端打印 `[lightdl-tools] plugin loaded; ...; skill=model-training`），Web UI 正常起在 `http://127.0.0.1:3080`。`--dump-config` 里本插件作为独立层 `# == @lightdl/tools` 出现。
+- 已验证 Skill：运行时探针读到 `ctx.skills.list()` 含 `model-training`（与 office 等内置技能并列），`get('model-training')` 返回正文 5396 字节、provider=`lightdl-tools`。引导段 `lightdl:bootstrap`（order 121）随 system prompt 装配。
 - UI 可见：插件管理器列出的是 profile dependencies 里带 `dsh.bundle.patch` 的 bundle；`@lightdl/tools` 已同时进入 `dependencies` 和 `dsh.profile.bundles`，因此会出现在「插件」页，可启用/禁用。
 - 未验证：实际工具调用（需要配置 DeepSeek API key 进 Web 会话）。API key 由用户在「设置 → 模型」自行填写，插件不含密钥。
 
 ## 文件
 
-- `src/index.ts` — 插件主体：导出 `apply(ctx)`、`inject=['tools','subprocess']`、8 个 `defineTool` 工具。
+- `src/index.ts` — 插件主体：导出 `apply(ctx)`、`inject=['tools','subprocess','skills','systemPrompt']`、8 个 `defineTool` 工具；激活时 `ctx.skills.register()` 注册配套 Skill、`ctx.systemPrompt.section()` 注入引导段。
+- `skills/model-training/SKILL.md` — 配套 Skill 正文：工具菜单说明、实验骨架、三道护栏、目录约定、微调现实边界。与 WorkBuddy 技能 `~/.workbuddy/skills/model-training/SKILL.md` 同源（DSH 版把命令示例换成 `lightdl_*` 工具参数）。
 - `package.json` — bundle 清单：包名 `@lightdl/tools`，`dsh.bundle.patch` 指向下面的 patch。
 - `cordis.patch.yml` — bundle patch：以包名 `@lightdl/tools` 声明 row（不写绝对路径，默认用 schema 默认值），并启用 DSH 内置「浏览器」右侧栏 tab。
 - `scripts/` — 插件自带的 Python 工具脚本（`harness.py`、`prepare.py`、`split.py`、`make_scorer.py`、`infer.py`、`dashboard.py` 等），默认 `scriptsDir` 按模块自身位置解析到 `<包目录>/scripts`，不需要任何绝对路径。
