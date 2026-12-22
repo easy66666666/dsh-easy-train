@@ -27,6 +27,7 @@
     "@deepseek-ai/dsh-working-directory": "*",
     "@deepseek-ai/dsh-sandbox": "*",
     "@deepseek-ai/dsh-sandbox-policy": "*",
-    "@deepseek-ai/dsh-subprocess": "*"
+    "@deepseek-ai/dsh-subprocess": "*",
+    "@deepseek-ai/dsh-fs": "*"
   }
 }

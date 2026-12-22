@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
+import type {} from '@deepseek-ai/dsh-fs'
 import Schema from '@deepseek-ai/schemastery'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import { BUNDLED_SKILL_RANK, type SkillCandidate } from '@deepseek-ai/dsh-skill'
@@ -16,7 +17,7 @@ export const name = 'lightdl-tools'
 // 不再自己解析 cwd、不再自己拼绝对路径、不再自己判定租户写面——这些都有现成服务。
 export const inject = [
   'tools', 'subprocess', 'skills', 'systemPrompt',
-  'workingDirectory', 'sandboxPolicy', 'sandbox',
+  'workingDirectory', 'sandboxPolicy', 'sandbox', 'fs',
 ]
 
 // 插件包自带目录：按模块自身位置解析，不依赖任何绝对路径。
@@ -149,13 +150,15 @@ export function apply(ctx: Context, config: Config) {
     const root = await ctx.workingDirectory.ensure(agent, exec.signal)
     let cwd = root
     if (subdir) {
-      if (path.isAbsolute(subdir)) {
-        throw new ToolArgsError(['lightdl: subdir must be relative to the session workspace'])
-      }
-      cwd = path.resolve(root, subdir)
-      if (cwd !== root && !cwd.startsWith(root + path.sep)) {
+      // containment 复用文件系统总线的 canonical resolve/contains：像 dsh-tool-fs 一样，
+      // 既支持尚不存在的目标目录，又能挡住符号链接逃逸，不再手写 isAbsolute/startsWith。
+      const rootTarget = await ctx.fs.resolve(root, { signal: exec.signal })
+      const subTarget = await ctx.fs.resolve(subdir, { cwd: root, signal: exec.signal })
+      if (!ctx.fs.contains(rootTarget, subTarget)) {
         throw new ToolArgsError(['lightdl: subdir escapes the session workspace'])
       }
+      // subprocess 的 cwd 仍用本地拼接：与 ensure() 返回的 spelling 一致，零行为回归。
+      cwd = path.resolve(root, subdir)
     }
     const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
     return { cwd, policy }
