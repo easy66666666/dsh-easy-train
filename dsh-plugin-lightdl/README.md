@@ -15,7 +15,7 @@
 
 ## 文件
 
-- `src/index.ts` — 插件主体：导出 `apply(ctx)`、`inject=['tools','subprocess','skills','systemPrompt','workingDirectory','sandboxPolicy','sandbox']`、8 个 `defineTool` 工具；激活时 `ctx.skills.registerProvider()` 注册配套 Skill、`ctx.systemPrompt.section()` 注入引导段。跨插件能力全部复用总线服务，不自己造轮子。
+- `src/index.ts` — 插件主体：导出 `apply(ctx)`、`inject=['tools','subprocess','skills','systemPrompt','workingDirectory','sandboxPolicy','sandbox','fs']`、8 个 `defineTool` 工具；激活时 `ctx.skills.registerProvider()` 注册配套 Skill、`ctx.systemPrompt.section()` 注入引导段。跨插件能力全部复用总线服务，不自己造轮子。
 - `assets/model-training/SKILL.md` — 配套 Skill 正文（标准 `assets/<name>/SKILL.md` 位置）：工具菜单说明、实验骨架、三道护栏、目录约定、微调现实边界。frontmatter 的 `description` 是唯一真相源。与 WorkBuddy 技能 `~/.workbuddy/skills/model-training/SKILL.md` 同源（DSH 版把命令示例换成 `lightdl_*` 工具参数）。
 - `package.json` — bundle 清单：包名 `@lightdl/tools`，`dsh.bundle.patch` 指向下面的 patch。
 - `cordis.patch.yml` — bundle patch：以包名 `@lightdl/tools` 声明 row（不写绝对路径，默认用 schema 默认值），并启用 DSH 内置「浏览器」右侧栏 tab。
@@ -107,7 +107,7 @@ harness.py trial → prepare.py 调 swanlab.log() → <实验>/swanlog/（离线
 
 跨插件交互全部走 cordis 总线，不硬编码路径、不自己造轮子（复用 `dsh-skill` / `dsh-working-directory` / `dsh-sandbox-policy` / `dsh-sandbox` / `dsh-tools`）：
 
-- **工作区**：`ctx.workingDirectory.ensure(agent)` 取 session 的可信工作目录——已由 account 的 `workspace` 闸按用户 `rootsForUser` 校验过。工具参数里**没有**绝对路径入口；`subdir` / `cwd` 只能是相对该目录的子路径，且经 containment 校验（越界直接 `ToolArgsError`），模型无法写出租户 roots。
+- **工作区**：`ctx.workingDirectory.ensure(agent)` 取 session 的可信工作目录——已由 account 的 `workspace` 闸按用户 `rootsForUser` 校验过。工具参数里**没有**绝对路径入口；`subdir` / `cwd` 只能是相对该目录的子路径，且经 containment 校验（越界直接 `ToolArgsError`），模型无法写出租户 roots。containment 复用 `ctx.fs.resolve()` + `ctx.fs.contains()` 的 canonical 校验（与官方 `dsh-tool-fs` 同款）：支持尚未创建的目录，并挡住符号链接逃逸。
 - **写面**：`ctx.sandboxPolicy.resolve({session})` + `ctx.sandbox.confine(argv, policy)` 把子进程写面收归工作区，与 account 的 `terminal-fenced` 同源。沙箱不可用时按官方策略拒绝执行，不降级为无围栏运行。
 - **Skill**：`ctx.skills.registerProvider` 标准注册（`source:'bundled'` / `BUNDLED_SKILL_RANK` / `resourceBase` / `locator`），正文在标准 `assets/<name>/SKILL.md`。
 - **路径**：`setup_experiment.py` 的 `--workspace` 由总线解析出的可信 cwd 注入，不使用模型传参；其余脚本以 `cwd` 为根。
