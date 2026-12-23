@@ -77,10 +77,32 @@ description: 当用户要做模型训练、微调、推理、评估或实验管�
 输出 JSON：当前实验、最佳分、轮次数、是否揭盲、最近轮次、用户调整路线。用户问进度或你要恢复上下文时用，别去猜。
 
 ### 训练曲线面板 `lightdl_dashboard`（SwanLab 离线看板，开源方案，不自研）
-曲线和实验对比**不自己写 UI**——用 SwanLab 离线看板。评分器每折算完用 `swanlab.log()` 写本地日志，`swanlab watch` 起只读 web 看板，全程不联网、不登录。
 
-- **采集是可选的**：`harness trial` 每轮向评分器注入 `LIGHTDL_SWAN_DIR`（实验目录持久 `swanlog/`）、`LIGHTDL_SWAN_RUN`（t1/t2…）、`LIGHTDL_SWAN_PROJECT`（实验名）。`prepare.py` 模板里已有一段可选采集代码——检测到 `LIGHTDL_SWAN_DIR` 就记逐折 `fold_f1` 和均值 `cv_f1`；没装/没注入就静默跳过。
-- 调 `lightdl_dashboard` 起/复用 `swanlab watch`（幂等），输出 `PANEL_URL=http://127.0.0.1:5092/`。把链接贴进聊天——DSH 默认链接在右侧内置浏览器 tab 打开，即内嵌看板。
+曲线和实验对比用 SwanLab 自带的离线看板：全程不联网、不登录，把展示交给开源工具，不写自己的画图/HTML 代码。
+
+**数据是怎么来的（照这条链路走，面板才能起来）**
+
+1. 每轮 `lightdl_trial` 由 `harness.py` 向 `prepare.py` 注入三个环境变量：`LIGHTDL_SWAN_DIR`（实验目录下的持久 `swanlog/`）、`LIGHTDL_SWAN_RUN`（`t1` / `t2`…）、`LIGHTDL_SWAN_PROJECT`（实验名）。
+2. `prepare.py` 模板里的 `metric_logger()` 检测到 `LIGHTDL_SWAN_DIR` 后，用 `swanlab.init(mode="local", log_dir=d, project=..., name=...)` 初始化，逐折 `swanlab.log({"fold_f1": ..., "cv_f1": ...})`，结尾 `swanlab.finish()`。本地会生成 `swanlog/runs.swanlab`（SQLite 索引）和 `swanlog/run-xxx/*.swanlab`。
+3. `swanlab watch` 的 Web 看板**读的是 `swanlog/runs.swanlab`**，不是单个 `run-xxx/*.swanlab` 离线文件。所以只有走标准 `lightdl_trial` 链路才能生成看板需要的数据；自己改写 `prepare.py` 手写 SwanLab 采集、或直接 `python3 prepare.py` 跑评分，都可能只留下残缺日志，面板打不开。
+4. 采集本身是可选的：不注入 `LIGHTDL_SWAN_DIR` 时 `prepare.py` 静默跳过，不影响打分；但要看曲线就必须走 `lightdl_trial`。
+
+**怎么打开面板**
+
+- 至少跑完一轮 `lightdl_trial` 后，调 `lightdl_dashboard`，参数 `cwd` 填**相对 session 工作区**的实验目录（例如 `experiments/exp-001`），不要传绝对路径；可选 `port` 默认 5092。
+- 工具会起/复用 `swanlab watch` 并打印 `PANEL_URL=http://127.0.0.1:5092/`。把该链接贴进回复，DSH 默认在右侧边栏「浏览器」tab 内嵌打开，即训练曲线看板。反复调用是幂等的，不会重复起服务。
+- 依赖已随插件的 uv venv 装好（`swanlab[dashboard]` 含 `swanboard`），不需要自己 `pip install`，也不要用系统 Python 的 swanlab 去启动 watch。
+
+**报错对照表**
+
+| 报错 | 含义与处理 |
+|---|---|
+| `subdir ... escapes the session workspace` | 传了绝对路径或 `../` 越过 session 工作区。把 `cwd` 改成相对工作区的路径（报错里会给出工作区绝对路径） |
+| `experiment directory does not exist` | 相对路径拼错，或实验建在了工作区之外。先核对路径，必要时用 `lightdl_setup_experiment` 在工作区内建实验 |
+| `Please install the swanboard package` | 用了不带看板后端的解释器。用插件 venv（在插件目录执行 `uv sync` 可复原），不要混用系统 Python |
+| `找不到 swanlog/runs.swanlab` | 日志不是标准 `lightdl_trial` 链路写的。恢复标准 `prepare.py` 模板，用 `lightdl_trial` 至少跑一轮再开面板 |
+| `swanlab watch 未在 25s 内就绪` | 看 `swanlog/.watch.log` 尾部（报错里已附），按其中原因处理 |
+
 - **holdout 不进面板**：揭盲分只在 `finalize` 时写进 `summary.json`，你看不到它，符合隔离约束。
 
 ## 护栏（代码自动执行，不是流程约束）

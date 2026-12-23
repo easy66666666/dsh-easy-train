@@ -6,10 +6,12 @@ requires-python = ">=3.10"
 
 # LightDL 的工具脚本本身只用标准库。唯一第三方依赖是 SwanLab，
 # 用于可选的训练曲线（prepare.py::metric_logger）与离线看板（dashboard.py）。
-# 未注入 LIGHTDL_SWAN_DIR 时 prepare.py 静默跳过，所以这份依赖是可选的，
-# 但随 venv 一起装好可保证开箱即用。uv 负责干净解析传递依赖（protobuf 等）。
+# 必须带 [dashboard] extra：swanlab watch 依赖 swanboard 提供 Web 看板，
+# 否则看板会报 "Please install the swanboard package"。
+# 未注入 LIGHTDL_SWAN_DIR 时 prepare.py 静默跳过，但随 venv 一起装好可保证开箱即用。
+# uv 负责干净解析传递依赖（protobuf 等）。
 dependencies = [
-    "swanlab>=0.6,<1.0",
+    "swanlab[dashboard]>=0.6,<1.0",
 ]
 
 [tool.uv]

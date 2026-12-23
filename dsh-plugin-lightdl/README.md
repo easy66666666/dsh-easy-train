@@ -20,7 +20,7 @@
 - `package.json` — bundle 清单：包名 `@lightdl/tools`，`dsh.bundle.patch` 指向下面的 patch。
 - `cordis.patch.yml` — bundle patch：以包名 `@lightdl/tools` 声明 row（不写绝对路径，默认用 schema 默认值），并启用 DSH 内置「浏览器」右侧栏 tab。
 - `scripts/` — 插件自带的 Python 工具脚本（`harness.py`、`prepare.py`、`split.py`、`make_scorer.py`、`infer.py`、`dashboard.py` 等），默认 `scriptsDir` 按模块自身位置解析到 `<包目录>/scripts`，不需要任何绝对路径。所有脚本的 `ROOT = Path.cwd()`（实验目录），产物不写插件包。
-- `pyproject.toml` + `uv.lock` — Python 运行时依赖声明与锁文件（仅 swanlab 及其传递依赖），由 uv 管理、装进包内 `.venv`，不污染系统 Python。
+- `pyproject.toml` + `uv.lock` — Python 运行时依赖声明与锁文件（仅 `swanlab[dashboard]` 及其传递依赖，含看板后端 `swanboard`），由 uv 管理、装进包内 `.venv`，不污染系统 Python。
 - `.gitignore` — 排除 `.venv/` 与 `__pycache__/`（本地运行时产物，不随包分发）。
 - `node_modules` — 本地开发时指向 DSH runtime 的 node_modules 的符号链接（让 ESM 能解析 `@deepseek-ai/*`），不进 git。
 
@@ -94,8 +94,8 @@ harness.py trial → prepare.py 调 swanlab.log() → <实验>/swanlog/（离线
                         返回链接 → 点开 → DSH 右侧「浏览器」tab（iframe）内嵌显示
 ```
 
-1. **数据**：`harness.py trial` 给评分器注入 `LIGHTDL_SWAN_*`，`prepare.py` 的 `metric_logger()` 用 `swanlab.log()` 把每折指标写进 `<实验>/swanlog/`（SwanLab 离线格式，不联网）。
-2. **服务**：模型调用 `lightdl_dashboard` → `dashboard.py` 后台拉起 `swanlab watch <实验>/swanlog -p 5092`（已运行则复用）→ 输出 `PANEL_URL=http://127.0.0.1:5092/`。
+1. **数据**：`harness.py trial` 给评分器注入 `LIGHTDL_SWAN_DIR/RUN/PROJECT`，`prepare.py` 的 `metric_logger()` 用 `swanlab.init(mode="local", log_dir=...)` + `swanlab.log()` + `swanlab.finish()` 写进 `<实验>/swanlog/`（SwanLab 离线格式，不联网）。其中 `swanlog/runs.swanlab` 是 SQLite 索引，`swanlab watch` 的 Web 看板读的就是它——绕开 `lightdl_trial` 手写采集日志只会留下单个 `run-xxx/*.swanlab`，看板打不开。
+2. **服务**：模型调用 `lightdl_dashboard` → `dashboard.py` 先校验 `swanboard` 与 `runs.swanlab`（缺失直接报明原因，不起 HTTP 500 空壳），再后台拉起 `swanlab watch <实验>/swanlog -p 5092`（已运行则复用）→ 输出 `PANEL_URL=http://127.0.0.1:5092/`；25s 未就绪时附 `.watch.log` 尾部。
 3. **显示**：模型把 URL 贴进聊天；DSH 聊天默认 `linkOpening=sidebar`，且本 bundle 的 patch 启用了内置 `ui-sidebar-browser`（web profile 默认禁用，`disabled: false`）→ 点击链接就在右侧边栏的「浏览器」tab 里以 iframe 打开 SwanLab 看板。
    - 也可以手动：右侧栏 `+` → 「浏览器」→ 输入 `http://127.0.0.1:5092`。
    - swanlab watch 页面无 `X-Frame-Options` / CSP frame 限制（已实测），可正常 iframe 嵌入；DSH 侧 sandbox 允许脚本与同源。

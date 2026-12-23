@@ -155,13 +155,17 @@ export function apply(ctx: Context, config: Config) {
       const rootTarget = await ctx.fs.resolve(root, { signal: exec.signal })
       const subTarget = await ctx.fs.resolve(subdir, { cwd: root, signal: exec.signal })
       if (!ctx.fs.contains(rootTarget, subTarget)) {
-        throw new ToolArgsError(['lightdl: subdir escapes the session workspace'])
+        throw new ToolArgsError([
+          `lightdl: subdir "${subdir}" escapes the session workspace.`,
+          `cwd / subdir must be a RELATIVE path inside the session workspace: ${root}`,
+          'Do not pass absolute paths or ../ outside it. Use lightdl_setup_experiment to create an experiment under this workspace first.',
+        ].join('\n'))
       }
       // subprocess 的 cwd 仍用本地拼接：与 ensure() 返回的 spelling 一致，零行为回归。
       cwd = path.resolve(root, subdir)
     }
     const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
-    return { cwd, policy }
+    return { cwd, root, policy }
   }
 
   /**
@@ -178,7 +182,16 @@ export function apply(ctx: Context, config: Config) {
     subdir?: string,
     cwdFlag?: string,
   ) {
-    const { cwd, policy } = await resolveExec(exec, subdir)
+    const { cwd, root, policy } = await resolveExec(exec, subdir)
+    // 提前校验 cwd 是否存在：否则 ctx.subprocess.spawn 会把「cwd 不存在」报成
+    // 「python ENOENT」，误导模型以为解释器坏了转而手工折腾环境。
+    if (!existsSync(cwd)) {
+      throw new ToolArgsError([
+        `lightdl: experiment directory does not exist: ${cwd}`,
+        `It is resolved from the RELATIVE cwd/subdir argument against the session workspace: ${root}`,
+        'Check the relative path, or call lightdl_setup_experiment first to create the experiment inside this workspace.',
+      ].join('\n'))
+    }
     let argv: string[] = [pythonBin, `${scriptsDir}/${script}`, ...positional]
     // 某些脚本（setup_experiment.py）需要显式 --workspace：这里注入的是总线解析出的可信 cwd，
     // 绝不使用模型传来的绝对路径，因此仍受租户工作区闸约束。
@@ -369,7 +382,7 @@ export function apply(ctx: Context, config: Config) {
   ctx.tools.register(defineTool({
     name: 'lightdl_dashboard',
     description:
-      'Start (or reuse) the local SwanLab offline dashboard for this experiment and print its URL (PANEL_URL=http://127.0.0.1:<port>/). Reply with that link: clicking it opens the dashboard inside the DSH right-sidebar browser tab (iframe). Use after at least one trial exists.',
+      'Start (or reuse) the local SwanLab offline dashboard for this experiment and print PANEL_URL=http://127.0.0.1:<port>/. Reply with that link: clicking it opens the dashboard inside the DSH right-sidebar browser tab (iframe). SwanLab is the built-in open-source dashboard, so no chart/UI code is needed. Prerequisites: run at least one lightdl_trial first. Each trial injects LIGHTDL_SWAN_DIR/RUN/PROJECT into prepare.py, which writes the local swanlog/ and the swanlog/runs.swanlab SQLite index that swanlab watch reads; bypassing lightdl_trial with hand-written prepare.py or SwanLab logging leaves that index missing and the dashboard cannot start. The cwd argument must be a RELATIVE path to the experiment inside the session workspace, never an absolute path. If this tool reports a workspace escape or a missing directory, fix the relative cwd and retry (use lightdl_setup_experiment if the experiment does not exist yet) rather than launching swanlab watch by hand. Dependencies (swanlab[dashboard], including swanboard) are already installed in the plugin uv venv.',
     parameters: {
       cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
       port: { type: 'number', description: 'Dashboard port, default 5092' },
