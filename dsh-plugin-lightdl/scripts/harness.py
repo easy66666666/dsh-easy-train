@@ -126,11 +126,15 @@ def eval_timeout(c):
     return c.get("eval_timeout_sec", 600)
 
 
-def run_in_clean_copy(c, swan_run=None):
+def run_in_clean_copy(c, swan_run=None, swan_meta=None):
     """在临时干净副本里跑评分：train.py 想偷改数据，只改到副本。
 
     swan_run 非空时注入 SwanLab 离线采集环境：日志写到实验目录的持久
     swanlog/（而非临时副本，否则副本一删曲线就没了），run 名带轮次。
+    swan_meta 是可选的实验元数据字典（模型名/数据集/goal/变更理由等），
+    以 JSON 注入 LIGHTDL_SWAN_META，供 prepare.py / train.py 填进
+    swanlab.init(config=..., tags=..., description=...)，让看板的
+    「表格/详情」能对比每轮超参与模型配置。
     prepare.py 用不用这些变量由它自己决定——骨架只提供出口，不强制。
     """
     # 临时副本建在实验目录内（而非系统 /tmp），保证所有产物都在工作区下；用完即删。
@@ -145,6 +149,8 @@ def run_in_clean_copy(c, swan_run=None):
             env.update({"LIGHTDL_SWAN_DIR": str(ROOT / "swanlog"),
                         "LIGHTDL_SWAN_RUN": swan_run,
                         "LIGHTDL_SWAN_PROJECT": c["exp_id"]})
+            if swan_meta:
+                env["LIGHTDL_SWAN_META"] = json.dumps(swan_meta, ensure_ascii=False)
         proc = subprocess.run(
             [sys.executable, "prepare.py"], cwd=tmp, env=env,
             capture_output=True, text=True, timeout=eval_timeout(c),
@@ -299,7 +305,21 @@ def cmd_trial(args):
 
     n = len(trials_of(exp_id)) + 1
     swan_run = f"t{n}"
-    stdout, _ = run_in_clean_copy(c, swan_run=swan_run)  # 护栏一：干净副本 + 采集出口
+    # 把本轮模型/数据集/目标/变更理由塞进 SwanLab 元数据，供 prepare.py 填 config/tags/description。
+    # 注意：score 此时尚未算出，不注入分数；LIGHTDL_SWAN_META 只含已知的实验配置。
+    swan_meta = {
+        "exp_id": exp_id,
+        "trial": n,
+        "run": swan_run,
+        "model": args.model,
+        "data_ref": "data/",
+        "goal": c["goal"],
+        "data_source_note": c.get("data_source_note", ""),
+        "change": args.change,
+        "reason": args.reason,
+        "actor": args.actor,
+    }
+    stdout, _ = run_in_clean_copy(c, swan_run=swan_run, swan_meta=swan_meta)  # 护栏一：干净副本 + 采集出口
     score = parse_score(stdout)             # 护栏三：只认评分器输出
     result = {
         "from_scorer": True,

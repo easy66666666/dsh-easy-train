@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-working-directory'
-import type {} from '@deepseek-ai/dsh-sandbox'
+import { SandboxUnavailableError, classifyRunnerFailure, isRunnerSpawnFailure } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import type {} from '@deepseek-ai/dsh-fs'
 import Schema from '@deepseek-ai/schemastery'
@@ -64,11 +64,12 @@ export const Config: Schema<Config> = Schema.object({
   python: Schema.string().default(resolvePython()),
 })
 
-/** 把一次 Python 脚本调用渲染成模型可读文本。 */
-function renderRun(_args: unknown, value: { ok: boolean; output: string; error?: string }) {
+/** 把一次 Python 脚本调用渲染成模型可读文本。非零退出显式打标，避免被当成“空结果”。 */
+function renderRun(_args: unknown, value: { ok: boolean; output: string; error?: string; exitCode?: number }) {
   const body = value.output.trim() || '(no output)'
   const tail = value.error ? `\n[stderr] ${value.error.trim()}` : ''
-  return [{ type: 'text' as const, text: `${body}${tail}` }]
+  const head = value.ok ? '' : `[FAILED exit=${value.exitCode ?? '?'}]\n`
+  return [{ type: 'text' as const, text: `${head}${body}${tail}` }]
 }
 
 const RUN_OUTPUT = {
@@ -79,9 +80,27 @@ const RUN_OUTPUT = {
       ok: { type: 'boolean', required: true },
       output: { type: 'string', required: true },
       error: { type: 'string' },
+      exitCode: { type: 'number' },
     },
   },
   render: renderRun,
+}
+
+/**
+ * 沙箱后端不可用时的专用错误：保留 SANDBOX_UNAVAILABLE 错误码，但把“该怎么办”说清楚，
+ * 避免模型对着裸的 `sandbox-exec: sandbox_apply: Operation not permitted` 反复猜、
+ * 甚至绕开 lightdl 去用 bash / cua_run_code 手写训练脚本。
+ */
+class SandboxUnavailableHint extends SandboxUnavailableError {
+  constructor(mode: string, detail: string) {
+    super(mode, detail)
+    this.message = [
+      `lightdl: 沙箱后端在本机不可用，脚本没有跑起来（这不是参数或脚本错误，原样重试不会成功）。`,
+      `当前会话权限是 "${mode}"，lightdl_* 会把 Python 脚本包进系统沙箱（macOS Seatbelt / sandbox-exec）执行；本机沙箱拒绝了执行：${detail}`,
+      '请让用户把会话权限切到 danger-full-access（会话里输入 /permission danger-full-access），切完后再重试同一个 lightdl_* 调用——该模式下 lightdl 不再包沙箱，可直接运行。',
+      '在切换之前不要改用 bash / cua_run_code 手写下载或训练脚本绕过 lightdl：那样会丢掉实验账本、评分隔离和 holdout 机制。',
+    ].join('\n')
+  }
 }
 
 export function apply(ctx: Context, config: Config) {
@@ -217,25 +236,66 @@ export function apply(ctx: Context, config: Config) {
       }
     }
     // 写面收归：复用沙箱服务，与终端围栏同源。danger-full-access 时无需包装。
+    let confined: Awaited<ReturnType<typeof ctx.sandbox.confine>> | undefined
     if (policy.mode !== 'danger-full-access') {
-      argv = (await ctx.sandbox.confine(argv, { ...policy, mode: policy.mode }, exec.signal)).argv
+      try {
+        confined = await ctx.sandbox.confine(argv, { ...policy, mode: policy.mode }, exec.signal)
+      } catch (error) {
+        if (error instanceof SandboxUnavailableError) throw new SandboxUnavailableHint(policy.mode, error.message)
+        throw error
+      }
+      argv = confined.argv
     }
-    const handle = ctx.subprocess.spawn({
-      argv,
-      cwd,
-      stdio: {
-        stdin: 'ignore',
-        stdout: { maxBytes: 256 * 1024 },
-        stderr: { maxBytes: 64 * 1024 },
-      },
-      graceMs: 5000,
-      signal: exec.signal,
-    })
-    const { exitCode } = await handle.done
+    const isRunnerSpawn = (error: unknown) => {
+      if (confined === undefined) return false
+      const cause = error instanceof Error && 'cause' in error ? (error as { cause?: unknown }).cause : undefined
+      return isRunnerSpawnFailure(error, confined.argv[0], cwd) || isRunnerSpawnFailure(cause, confined.argv[0], cwd)
+    }
+    let handle: ReturnType<typeof ctx.subprocess.spawn>
+    let exitCode: number | null
+    try {
+      handle = ctx.subprocess.spawn({
+        argv,
+        cwd,
+        stdio: {
+          stdin: 'ignore',
+          stdout: { maxBytes: 256 * 1024 },
+          stderr: { maxBytes: 64 * 1024 },
+        },
+        graceMs: 5000,
+        signal: exec.signal,
+      })
+      ;({ exitCode } = await handle.done)
+    } catch (error) {
+      // spawn 本身失败（runner 可执行文件缺失/被拒）：按沙箱不可用上报，而不是抛裸 ENOENT。
+      if (isRunnerSpawn(error)) throw new SandboxUnavailableHint(policy.mode, String(error))
+      throw error
+    }
     // readFrom() 返回 { text, nextOffset, lossy, spillPath? }，取 .text。
     const stdout = handle.collected.stdout?.readFrom(0).text ?? ''
     const stderr = handle.collected.stderr?.readFrom(0).text ?? ''
-    return { ok: exitCode === 0, output: stdout, error: stderr }
+    // 沙箱 runner 自己崩了（exit 71 / 签名命中）：与 bash 工具同源判定，直接报 SANDBOX_UNAVAILABLE，
+    // 不再把 runner 的 stderr 当成脚本输出塞回给模型。
+    if (confined !== undefined) {
+      const runnerFailure = classifyRunnerFailure(exitCode, stderr, confined.runnerFailureRules)
+      if (runnerFailure !== undefined) throw new SandboxUnavailableHint(policy.mode, runnerFailure.detail)
+    }
+    // harness.py 的护栏拦截（exit 2 + accepted:false JSON）是正常业务结果，原样返回；
+    // 其余非零退出视为失败并抛错，让工具结果带 isError，模型不会把它当成功。
+    const guardrailRejection = exitCode === 2 && /"accepted"\s*:\s*false/.test(stdout)
+    if (exitCode !== 0 && !guardrailRejection) {
+      const lines = [`lightdl: ${script} 执行失败（exit=${exitCode ?? 'signal'}）`]
+      if (stdout.trim()) lines.push(stdout.trim())
+      if (stderr.trim()) lines.push(`[stderr] ${stderr.trim()}`)
+      lines.push('先根据上面的输出修正参数或环境再重试；不要用 bash 手写等价脚本绕过 lightdl。')
+      throw new Error(lines.join('\n'))
+    }
+    return {
+      ok: exitCode === 0,
+      output: stdout,
+      error: stderr,
+      ...(typeof exitCode === 'number' ? { exitCode } : {}),
+    }
   }
 
   // ---- 工具菜单：与 Python 脚本一一对应，无顺序、无编排。路径参数一律相对 session 工作区 ----
@@ -394,7 +454,7 @@ export function apply(ctx: Context, config: Config) {
   ctx.tools.register(defineTool({
     name: 'lightdl_dashboard',
     description:
-      'Start (or reuse) the local SwanLab offline dashboard for this experiment and print PANEL_URL=http://127.0.0.1:<port>/. Reply with that link: clicking it opens the dashboard inside the DSH right-sidebar browser tab (iframe). SwanLab is the built-in open-source dashboard, so no chart/UI code is needed. Prerequisites: run at least one lightdl_trial first. Each trial injects LIGHTDL_SWAN_DIR/RUN/PROJECT into prepare.py, which writes the local swanlog/ and the swanlog/runs.swanlab SQLite index that swanlab watch reads; bypassing lightdl_trial with hand-written prepare.py or SwanLab logging leaves that index missing and the dashboard cannot start. The cwd argument must be a RELATIVE path to the experiment inside the session workspace, never an absolute path. If this tool reports a workspace escape or a missing directory, fix the relative cwd and retry (use lightdl_setup_experiment if the experiment does not exist yet) rather than launching swanlab watch by hand. Dependencies (swanlab[dashboard], including swanboard) are already installed in the plugin uv venv.',
+      'Start (or reuse) the local SwanLab offline dashboard for this experiment and print PANEL_URL=http://127.0.0.1:<port>/. Reply with that link: clicking it opens the dashboard inside the DSH right-sidebar browser tab (iframe). SwanLab is the built-in open-source dashboard, so no chart/UI code is needed. Prerequisites: run at least one lightdl_trial first. Each trial injects LIGHTDL_SWAN_DIR/RUN/PROJECT into prepare.py, which writes the local swanlog/ and the swanlog/runs.swanlab SQLite index that swanlab watch reads; bypassing lightdl_trial with hand-written prepare.py or SwanLab logging leaves that index missing and the dashboard cannot start. The cwd argument must be a RELATIVE path to the experiment inside the session workspace, never an absolute path. If this tool reports a workspace escape or a missing directory, fix the relative cwd and retry (use lightdl_setup_experiment if the experiment does not exist yet) rather than launching swanlab watch by hand. If every run has only one logged point, this tool prints a Chinese diagnosis explaining that each lightdl_trial is a separate SwanLab run and curves require multiple swanlab.log(..., step=...) calls within one run; follow that guidance (init before training, log per epoch in train.py) instead of just repeating PANEL_URL. Dependencies (swanlab[dashboard], including swanboard) are already installed in the plugin uv venv.',
     parameters: {
       cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
       port: { type: 'number', description: 'Dashboard port, default 5092' },
@@ -408,23 +468,26 @@ export function apply(ctx: Context, config: Config) {
   ctx.tools.register(defineTool({
     name: 'lightdl_fetch_dataset',
     description:
-      'Fetch a dataset over the network into the session workspace. Two modes: (1) search — query the HuggingFace Hub public datasets API to find dataset IDs; (2) download — fetch a direct http(s) URL, or hf://<owner>/<repo> to download all files of a HuggingFace dataset repo, into a RELATIVE dest path inside the session workspace. Optional proxy (e.g. http://127.0.0.1:11888) applies only to this request; DSH default networking does not need to be changed. Optional extract unpacks .zip/.tar.gz archives with zip-slip protection. Private/loopback hosts are blocked and download size is capped. Format-agnostic: this only places files in the workspace; splitting and scoring remain with the agent.',
+      'Fetch a dataset over the network into the session workspace. Works WITHOUT a proxy: HuggingFace requests automatically fall back from huggingface.co to the hf-mirror.com mirror on network failure/5xx, and ModelScope (ms://, modelscope.cn) is directly reachable from China with Chinese keyword search. Three modes: (1) search — query HuggingFace Hub AND ModelScope public datasets (source=auto, default) to find dataset IDs; (2) list — show the file list and sizes of an hf://<owner>/<repo>[/<path>] or ms://<namespace>/<name>[/<path>] repo (or https URL size) WITHOUT downloading, use it before downloading big repos; (3) download — fetch a direct http(s) URL, or hf://<owner>/<repo>[/<path-in-repo>], or ms://<namespace>/<name>[/<path-in-repo>] to download a whole dataset repo, a single file, or a subdirectory, into a RELATIVE dest path inside the session workspace. Dataset web page URLs (https://huggingface.co/datasets/..., https://hf-mirror.com/datasets/..., https://www.modelscope.cn/datasets/...) are auto-normalized to hf:// or ms://. hf:// is HuggingFace-only and ms:// is ModelScope-only; never put a Kaggle id or other site name in them. Optional source: auto | hf | hf-mirror | modelscope (restricts search/source; auto = HF official→mirror + ModelScope). Optional include (comma-separated globs matched against repo-relative paths, e.g. "*.tar.gz,*.txt"; * also matches across /) narrows a repo download; max_files (default 2000, hard cap 20000) caps how many repo files are selected. Transient network errors (TLS EOF, 502/503/timeout) are retried automatically and large downloads resume from .part via HTTP Range. Optional proxy (e.g. http://127.0.0.1:11888) applies only to this request; omit it when there is no proxy. Optional extract unpacks .zip/.tar.gz archives with zip-slip protection (up to 50000 files / 16GB extracted, independent of max_bytes). Private/loopback hosts are blocked and download size is capped (default 200MB via max_bytes, hard cap 16GB, plus free-disk-space check). dest is a directory (default data/raw) for repo/multi-file downloads, or a file path (e.g. data/raw/x.zip) for a single-file download. Format-agnostic: this only places files in the workspace; splitting and scoring remain with the agent.',
     parameters: {
-      mode: { type: 'string', description: 'search | download (default download, or search when query is given)' },
-      query: { type: 'string', description: 'Keywords for mode=search' },
-      url: { type: 'string', description: 'Direct http(s) URL or hf://<owner>/<repo> for mode=download' },
-      dest: { type: 'string', description: 'Destination RELATIVE to the experiment dir inside the session workspace (default data/raw)' },
-      proxy: { type: 'string', description: 'Optional single-request HTTP(S) proxy URL, e.g. http://127.0.0.1:11888' },
-      limit: { type: 'number', description: 'Max search results 1-20 (default 8)' },
-      max_bytes: { type: 'number', description: 'Max download bytes (default 200MB, hard cap 1GB)' },
-      extract: { type: 'boolean', description: 'Auto-extract zip/tar.gz archives' },
+      mode: { type: 'string', description: 'search | list | download (default download, or search when query is given)' },
+      query: { type: 'string', description: 'Keywords for mode=search (English for HuggingFace, Chinese or English for ModelScope)' },
+      url: { type: 'string', description: 'Direct http(s) URL, hf://<owner>/<repo>[/<path-in-repo>], or ms://<namespace>/<name>[/<path-in-repo>] for mode=download/list; dataset web page URLs are also accepted' },
+      dest: { type: 'string', description: 'Destination RELATIVE to the experiment dir inside the session workspace (default data/raw). Directory for repo/multi-file downloads; for a single-file download it may be a file path like data/raw/x.zip' },
+      include: { type: 'string', description: 'Comma-separated globs matched against repo-relative paths, e.g. "*.tar.gz,*.txt"; * matches across / (hf:// / ms:// repo downloads only)' },
+      max_files: { type: 'number', description: 'Max number of repo files selected for a repo download (default 2000, hard cap 20000)' },
+      source: { type: 'string', description: 'Dataset source: auto (default: HF official→hf-mirror + ModelScope) | hf | hf-mirror | modelscope' },
+      proxy: { type: 'string', description: 'Optional single-request HTTP(S) proxy URL, e.g. http://127.0.0.1:11888; not needed for hf-mirror/ModelScope' },
+      limit: { type: 'number', description: 'Max search results per source 1-20 (default 8)' },
+      max_bytes: { type: 'number', description: 'Max download bytes (default 200MB, hard cap 16GB); for hf:// / ms:// repos it is the total budget of the selected files. Errors report the exact required value' },
+      extract: { type: 'boolean', description: 'Auto-extract zip/tar.gz archives (single-file and hf:// / ms:// repo downloads)' },
       cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
     },
     output: RUN_OUTPUT,
     async execute(args, exec) {
       const mode = args.mode || (args.query ? 'search' : 'download')
-      if (mode !== 'search' && mode !== 'download') {
-        throw new ToolArgsError(['lightdl: mode must be "search" or "download"'])
+      if (mode !== 'search' && mode !== 'download' && mode !== 'list') {
+        throw new ToolArgsError(['lightdl: mode must be "search", "list" or "download"'])
       }
       if (mode === 'download') {
         const { cwd } = await resolveExec(exec, args.cwd)
@@ -435,6 +498,9 @@ export function apply(ctx: Context, config: Config) {
         query: args.query,
         url: args.url,
         dest: args.dest,
+        include: args.include,
+        'max-files': args.max_files,
+        source: args.source,
         proxy: args.proxy,
         limit: args.limit,
         'max-bytes': args.max_bytes,

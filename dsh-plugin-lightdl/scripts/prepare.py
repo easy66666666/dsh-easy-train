@@ -59,18 +59,61 @@ def candidate_predictor():
 
 
 # ---- 可选：训练曲线采集（SwanLab 离线看板，不装则静默跳过）----
-# harness 在每轮 trial 时注入 SWANLAB_DIR / SWANLAB_RUN / SWANLAB_PROJECT。
-# 这里把逐折分数记进看板；没装 swanlab 或没注入环境变量都不是错误，直接跳过。
-# 面板用 `swanlab watch <SWANLAB_DIR>` 打开——曲线展示交给开源工具，本骨架不自研 UI。
-def metric_logger():
+# harness 在每轮 trial 时注入 LIGHTDL_SWAN_DIR / RUN / PROJECT / META(JSON)。
+# META 含 model/dataset/goal/trial/change/reason，填进 config/tags/description/group，
+# 让看板「表格/详情」能对比每轮的模型配置与超参数。
+# 没装 swanlab 或没注入环境变量都不是错误，直接跳过。
+# 面板用 `swanlab watch <LIGHTDL_SWAN_DIR>` 打开——展示交给开源工具，本骨架不自研 UI。
+def metric_logger(extra_config=None, tags=None):
     d = os.environ.get("LIGHTDL_SWAN_DIR")
     if not d:
         return None
     try:
+        import json
         import swanlab
-        swanlab.init(mode="local", log_dir=d,
-                     project=os.environ.get("LIGHTDL_SWAN_PROJECT", "exp"),
-                     name=os.environ.get("LIGHTDL_SWAN_RUN", "run"))
+        meta = {}
+        raw = os.environ.get("LIGHTDL_SWAN_META")
+        if raw:
+            try:
+                meta = json.loads(raw)
+            except Exception:
+                pass
+        cfg = {
+            "model": meta.get("model") or "unspecified",
+            "dataset": meta.get("data_ref") or "data/",
+            "goal_target": (meta.get("goal") or {}).get("target"),
+            "trial": meta.get("trial"),
+            "change": meta.get("change") or "",
+        }
+        if meta.get("data_source_note"):
+            cfg["data_source"] = meta["data_source_note"]
+        if extra_config:
+            cfg.update(extra_config)
+        cfg = {k: v for k, v in cfg.items() if v is not None}
+        tag_list = [t for t in [
+            meta.get("exp_id"),
+            f"trial-{meta['trial']}" if meta.get("trial") else None,
+            meta.get("model"),
+        ] if t]
+        if tags:
+            tag_list += list(tags)
+        desc = " | ".join(p for p in [meta.get("change"), meta.get("reason")] if p)
+        swanlab.init(
+            mode="local", log_dir=d,
+            project=os.environ.get("LIGHTDL_SWAN_PROJECT", "exp"),
+            name=os.environ.get("LIGHTDL_SWAN_RUN", "run"),
+            config=cfg,
+            tags=tag_list or None,
+            description=desc or None,
+            group=meta.get("exp_id"),
+        )
+        # 指标分组/自定义 X 轴（swanlab >= 0.10.0；旧版静默跳过）。
+        # 必须在第一次 log 前定义；train.py 里也可用同样的前缀分组。
+        if hasattr(swanlab, "define_metric"):
+            swanlab.define_metric("train/*", section_name="Train")
+            swanlab.define_metric("valid/*", section_name="Validation")
+            swanlab.define_metric("val/*", section_name="Validation")
+            swanlab.define_metric("debug/*", hidden=True)
         return swanlab
     except Exception:
         return None
@@ -91,10 +134,11 @@ def cv_score():
         s = f1(valid, fold_predict)
         scores.append(s)
         if swan:
-            swan.log({"fold_f1": s})
+            # 显式 step=fold：5 折就是 5 个点，折线画得出走势
+            swan.log({"cv/fold_f1": s}, step=fold)
     mean = sum(scores) / len(scores)
     if swan:
-        swan.log({"cv_f1": mean})
+        swan.log({"cv/f1": mean}, step=FOLDS)
         swan.finish()
     return mean
 

@@ -1,0 +1,121 @@
+/*!
+ * LightDL offline SwanLab theme
+ *
+ * SwanLab 离线看板（swanboard 0.1.10-beta2）自带的前端是几年前的深色顶栏 + 灰蓝配色，
+ * 和在线版 swanlab.cn 的中性浅色主题差距明显。本文件只做「变量重映射 + 少量选择器微调」，
+ * 不改任何前端逻辑，由 scripts/swanboard_theme.py 幂等注入 swanboard/template/index.html。
+ *
+ * 配色参考在线版 index-DQZ5Hg57.css 的 :root 变量：
+ *   --background 250 250 250 / --foreground 7 7 8 / --card 255 255 255
+ *   --muted 242 242 243 / --muted-foreground 114 114 121 / --border 228 228 231
+ *   --finished 236 253 245 / --finished-foreground 4 120 87
+ *   --chart-1 231 110 80 / --chart-2 42 157 144 / --chart-3 39 71 84 ...
+ */
+
+:root {
+  /* 表面：顶栏从深灰 #27282e 改为浅色，画布保持 #fafafa */
+  --background-overlay: rgba(24, 24, 27, .28);
+  --background-highest: #f2f2f3;      /* 侧栏选中项 / hover（原 #dadde1） */
+  --background-higher: #fafafa;       /* 图表页画布 / 表头（原 #f8f9fa） */
+  --background-default: #ffffff;      /* 卡片 / 侧栏底色 */
+  --background-dimmest: #ffffff;      /* 顶栏（原 #27282e） */
+
+  /* 描边：更轻、更中性（原 #d1d7dd / #e5e8eb / #f2f2f2） */
+  --outline-default: #e4e4e7;
+  --outline-dimmer: #ededf0;
+  --outline-dimmest: #f4f4f5;
+
+  /* 文字：接近在线 --foreground / --muted-foreground */
+  --foreground-default: #18181b;
+  --foreground-dimmer: #71717a;
+  --foreground-dimmest: #71717a;      /* 顶栏文字，从几乎看不清的 #b5b5b5 提亮 */
+
+  /* 顶栏上的彩色/白色文字：--accent-white-default 保持白色（toast 图标在彩色底上）；
+     --accent-white-higher 只用于顶栏 hover，调深让浅色顶栏上可辨识 */
+  --accent-white-default: #ffffff;
+  --accent-white-higher: #18181b;
+  --accent-white-highest: #d4d4d8;
+
+  /* 品牌图标底色：在线版是深色单色 swan */
+  --accent-green-default: #18181b;
+
+  /* 强调色：克制的蓝，用于链接 / 聚焦 / 选中态 */
+  --primary-highest: #1e3a8a;
+  --primary-higher: #1d4ed8;
+  --primary-default: #3b82f6;
+  --primary-dimmer: #93c5fd;
+  --primary-dimmest: #eff6ff;
+
+  /* 状态徽章：对齐在线 --finished / --crashed / --running */
+  --positive-highest: #065f46;
+  --positive-higher: #047857;
+  --positive-default: #10b981;
+  --positive-dimmer: #a7f3d0;
+  --positive-dimmest: #ecfdf5;
+
+  --warning-dimmer: #f59e0b;
+  --warning-dimmest: #fffbeb;
+
+  --negative-highest: #9f1239;
+  --negative-higher: #be123c;
+  --negative-default: #ef4444;
+  --negative-dimmer: #fecdd3;
+  --negative-dimmest: #fff1f2;
+}
+
+/* 顶栏：加一条 1px 细分隔线，和在线版一致 */
+.bg-dimmest {
+  border-bottom: 1px solid var(--outline-default);
+}
+
+/* 顶栏字体略收敛，去掉过粗的观感 */
+.text-dimmest {
+  font-size: .8125rem;
+}
+
+/* 侧栏与主内容之间的细线更柔和 */
+.main-content.border-l {
+  border-color: var(--outline-default);
+}
+
+/* 侧栏选中项：圆角浅灰底，接近在线版 */
+a[data-v-2b496148].active-link {
+  font-weight: 600;
+}
+
+/* 图表卡片：圆角 + 细描边 + 极轻阴影（在线版卡片质感） */
+.chart-container[data-v-c3301138] {
+  border-radius: .5rem;
+  border-color: var(--outline-default);
+  padding: 1rem 1.25rem;
+  box-shadow: 0 1px 2px rgba(24, 24, 27, .04);
+}
+
+/* 表格行 hover 更轻 */
+.line:hover .cell[data-v-1c6c498d]:not(:hover) {
+  background-color: var(--background-higher);
+}
+
+/* 状态徽章字号收敛，像在线版的紧凑 pill */
+.sl-status-label[data-v-b6e5701f] {
+  font-size: .75rem;
+  line-height: 1rem;
+  padding: .1875rem .625rem;
+}
+
+/* 按钮圆角统一 */
+.sa-button-default[data-v-029e0f7f],
+.sa-button-primary[data-v-029e0f7f],
+.sa-button-positive[data-v-029e0f7f],
+.sa-button-negative[data-v-029e0f7f],
+.sa-button-default-hollow[data-v-029e0f7f],
+.sa-button-primary-hollow[data-v-029e0f7f],
+.sa-button-negative-hollow[data-v-029e0f7f] {
+  border-radius: .5rem;
+}
+
+/* 输入框描边柔和一点 */
+.input[data-v-052f7e40] {
+  border-color: var(--outline-default);
+  background-color: var(--background-default);
+}

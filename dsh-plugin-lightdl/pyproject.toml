@@ -12,6 +12,17 @@ requires-python = ">=3.10"
 # uv 负责干净解析传递依赖（protobuf 等）。
 dependencies = [
     "swanlab[dashboard]>=0.6,<1.0",
+    # 训练/评分脚本常用依赖（prepare.py / train.py 在同一个 venv 里执行），
+    # 预装进插件 venv 避免 agent 在 trial 时才发现缺包再去装 uv/torch。
+    "numpy>=2.0",
+    "pillow>=10.0",
+    "torch>=2.2",
+    "torchvision>=0.17",
+    # 车牌/图像数据集常见格式（LMDB）与 pip（避免 agent 在 venv 里 bootstrap get-pip.py）
+    "lmdb>=1.4",
+    "opencv-python-headless>=4.8",
+    "tqdm>=4.65",
+    "pip>=24.0",
 ]
 
 [tool.uv]
