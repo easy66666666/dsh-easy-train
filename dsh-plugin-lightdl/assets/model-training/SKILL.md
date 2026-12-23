@@ -1,13 +1,13 @@
 ---
 name: model-training
-description: 当用户要做模型训练、微调、推理、评估或实验管理时使用。覆盖两类：(1) 传统轻量模型——实体识别、文本分类、表格分类/回归、目标检测、图片分类；(2) 小参数量大模型微调——0.5B/1.5B/3B 级 LLM 的 LoRA/QLoRA/SFT 微调，CPU（16G 内存）可跑、有 GPU 加速更好，典型模型 Qwen2.5-0.5B、SmolLM2、Llama-3.2-1B。典型说法：「帮我训练一个模型」「用这份数据跑个实验」「微调一个 0.5B 的模型」「CPU 上能跑的微调方案」「LoRA/QLoRA 微调」「模型训练好了，帮我部署推理」「拿这个模型跑一批数据」「看看训练到哪了」「这个模型不行换个模型试试」「把这次实验收工」。也用于用户提到 autoresearch、program.md、实验记账、holdout 揭盲等场景。不限定数据格式，也不限定模型类型。
+description: 当用户要做模型训练、微调、推理、评估、联网获取/下载数据集或实验管理时使用。覆盖两类：(1) 传统轻量模型——实体识别、文本分类、表格分类/回归、目标检测、图片分类；(2) 小参数量大模型微调——0.5B/1.5B/3B 级 LLM 的 LoRA/QLoRA/SFT 微调，CPU（16G 内存）可跑、有 GPU 加速更好，典型模型 Qwen2.5-0.5B、SmolLM2、Llama-3.2-1B。典型说法：「帮我训练一个模型」「用这份数据跑个实验」「去网上找/下载一个数据集」「微调一个 0.5B 的模型」「CPU 上能跑的微调方案」「LoRA/QLoRA 微调」「模型训练好了，帮我部署推理」「拿这个模型跑一批数据」「看看训练到哪了」「这个模型不行换个模型试试」「把这次实验收工」。也用于用户提到 autoresearch、program.md、实验记账、holdout 揭盲等场景。不限定数据格式，也不限定模型类型。
 ---
 
 # 轻量模型训练助手
 
 这里提供一组**并列的工具**和一个**行动规则**（`program.md`）。你（模型）自己决定用哪个工具、什么顺序、要不要回头——**没有规定流程**。控制流归你，判据归代码。
 
-在 DSH 里，这套能力由 `@lightdl/tools` 插件提供：8 个 `lightdl_*` 工具是菜单，本技能是说明书。开工前先扫一眼工具清单，任务匹配就用它们建实验骨架，不要另起炉灶写一套没有账本、没有隔离的临时训练脚本。
+在 DSH 里，这套能力由 `@lightdl/tools` 插件提供：9 个 `lightdl_*` 工具是菜单，本技能是说明书。开工前先扫一眼工具清单，任务匹配就用它们建实验骨架，不要另起炉灶写一套没有账本、没有隔离的临时训练脚本。
 
 工具脚本跑在插件包内 uv 管理的 `.venv` 里（swanlab 等依赖隔离于此，不装进系统 Python）；你用 `lightdl_*` 工具时无需关心解释器，链路上 `prepare.py` / `swanlab watch` 会自动继承同一个 venv。若你自己写训练脚本且需要额外依赖，用 `uv pip install <pkg>` 装进该 venv，不要污染全局。
 
@@ -29,9 +29,16 @@ description: 当用户要做模型训练、微调、推理、评估或实验管�
 - `models.yml` — 候选表，仅供参考
 - `artifacts/` — 训练产物（权重/tokenizer/checkpoint），gitignore、不进 git；通过 `ARTIFACTS_DIR` 可见
 - `journal/` — 记账，由 harness 写
-- `split.py` / `make_scorer.py` / `infer.py` / `harness.py` — 工具脚本，见下
+- `split.py` / `make_scorer.py` / `infer.py` / `harness.py` / `fetch_dataset.py` — 工具脚本，见下
 
 ## 工具菜单（DSH 里是 `lightdl_*` 工具；并列，自由取用，无顺序约束）
+
+### 联网获取数据集 `lightdl_fetch_dataset`
+两种模式，不依赖 DSH 默认联网能力：
+- **搜数据集**：`mode="search"` + `query="关键词"`（走 HuggingFace Hub 公开 datasets API，返回数据集 id 与下载量）。`limit` 控制条数（1–20）。
+- **下载**：`mode="download"` + `url` + `dest`（相对当前实验目录的路径，默认 `data/raw`）。`url` 可以是直链 http(s)，也可以是 `hf://<owner>/<repo>`（按搜索结果下载该仓库全部文件到 `dest/<相对路径>`）。大文件压缩包可传 `extract=true` 自动解压 zip/tar.gz。
+- **代理**：若网络请求失败或本机需要代理，传 `proxy="http://127.0.0.1:11888"`（按本机实际代理端口替换）；它只作用于本次下载，不改变 DSH 其他联网配置。`max_bytes` 默认 200MB、上限 1GB；本机/私网地址、危险重定向与路径逃逸都会被拒绝。
+- 下载只负责把文件放进工作区，**不猜数据格式、不切分、不写死 pipeline**——后面自己决定怎么读、怎么切、怎么评分。
 
 ### 建实验 `lightdl_setup_experiment`
 建一个空实验架子：独立 git 仓库、空的 `data/` / `artifacts/` / `.train-private/`、脚手架、config。不认识任何数据格式、不切分。

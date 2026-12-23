@@ -128,7 +128,7 @@ export function apply(ctx: Context, config: Config) {
     order: 121,
     text: [
       'LightDL training workflow is available in this session.',
-      'When the user asks to train, fine-tune, evaluate, deploy inference for a model, or asks about experiment progress/results, call the `skill` tool with name "model-training" FIRST, then follow its guidance and use the `lightdl_*` tools (setup_experiment / split / make_scorer / trial / status / infer / dashboard / finalize).',
+      'When the user asks to train, fine-tune, evaluate, deploy inference for a model, or asks about experiment progress/results, call the `skill` tool with name "model-training" FIRST, then follow its guidance and use the `lightdl_*` tools (fetch_dataset / setup_experiment / split / make_scorer / trial / status / infer / dashboard / finalize).',
       'Do not skip the experiment skeleton: an isolated git repo, a deterministic prepare.py scorer, recorded trials, and a single holdout reveal at finalize. Tools are a menu you choose from — no fixed order — but the three guardrails (scoring isolation, budget cap, result verification) are enforced by code.',
     ].join('\n'),
     interpolate: false,
@@ -166,6 +166,18 @@ export function apply(ctx: Context, config: Config) {
     }
     const policy = ctx.sandboxPolicy.resolve({ session: agent.session })
     return { cwd, root, policy }
+  }
+
+  /** 校验相对落盘目标不越出给定目录（走 fs 总线 canonical 解析，挡绝对路径与 .. / 符号链接逃逸）。 */
+  async function assertInside(base: string, rel: string, signal: AbortSignal) {
+    const baseTarget = await ctx.fs.resolve(base, { signal })
+    const destTarget = await ctx.fs.resolve(rel, { cwd: base, signal })
+    if (!ctx.fs.contains(baseTarget, destTarget)) {
+      throw new ToolArgsError([
+        `lightdl: destination "${rel}" escapes the workspace.`,
+        `dest must be a RELATIVE path inside: ${base}`,
+      ].join('\n'))
+    }
   }
 
   /**
@@ -390,6 +402,44 @@ export function apply(ctx: Context, config: Config) {
     output: RUN_OUTPUT,
     async execute(args, exec) {
       return runScript('dashboard.py', [], { port: args.port }, exec, args.cwd)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'lightdl_fetch_dataset',
+    description:
+      'Fetch a dataset over the network into the session workspace. Two modes: (1) search — query the HuggingFace Hub public datasets API to find dataset IDs; (2) download — fetch a direct http(s) URL, or hf://<owner>/<repo> to download all files of a HuggingFace dataset repo, into a RELATIVE dest path inside the session workspace. Optional proxy (e.g. http://127.0.0.1:11888) applies only to this request; DSH default networking does not need to be changed. Optional extract unpacks .zip/.tar.gz archives with zip-slip protection. Private/loopback hosts are blocked and download size is capped. Format-agnostic: this only places files in the workspace; splitting and scoring remain with the agent.',
+    parameters: {
+      mode: { type: 'string', description: 'search | download (default download, or search when query is given)' },
+      query: { type: 'string', description: 'Keywords for mode=search' },
+      url: { type: 'string', description: 'Direct http(s) URL or hf://<owner>/<repo> for mode=download' },
+      dest: { type: 'string', description: 'Destination RELATIVE to the experiment dir inside the session workspace (default data/raw)' },
+      proxy: { type: 'string', description: 'Optional single-request HTTP(S) proxy URL, e.g. http://127.0.0.1:11888' },
+      limit: { type: 'number', description: 'Max search results 1-20 (default 8)' },
+      max_bytes: { type: 'number', description: 'Max download bytes (default 200MB, hard cap 1GB)' },
+      extract: { type: 'boolean', description: 'Auto-extract zip/tar.gz archives' },
+      cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
+    },
+    output: RUN_OUTPUT,
+    async execute(args, exec) {
+      const mode = args.mode || (args.query ? 'search' : 'download')
+      if (mode !== 'search' && mode !== 'download') {
+        throw new ToolArgsError(['lightdl: mode must be "search" or "download"'])
+      }
+      if (mode === 'download') {
+        const { cwd } = await resolveExec(exec, args.cwd)
+        await assertInside(cwd, args.dest || 'data/raw', exec.signal)
+      }
+      return runScript('fetch_dataset.py', [], {
+        mode,
+        query: args.query,
+        url: args.url,
+        dest: args.dest,
+        proxy: args.proxy,
+        limit: args.limit,
+        'max-bytes': args.max_bytes,
+        extract: args.extract,
+      }, exec, args.cwd)
     },
   }))
 }

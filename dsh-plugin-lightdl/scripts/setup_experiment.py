@@ -67,7 +67,7 @@ def main():
 
     # 复制脚手架（不含 setup 自身）。全部是并列工具，agent 自由取用、无顺序约束。
     for f in ("harness.py", "prepare.py", "train.py", "models.yml",
-              "split.py", "make_scorer.py", "infer.py", "dashboard.py"):
+              "split.py", "make_scorer.py", "infer.py", "dashboard.py", "fetch_dataset.py"):
         shutil.copy2(SCRIPTS / f, exp / f)
     shutil.copy2(SCRIPTS / "program.template.md", exp / "program.md")
 

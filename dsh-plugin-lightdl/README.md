@@ -1,6 +1,6 @@
 # LightDL DSH 插件
 
-把 LightDL 训练助手封装成 DSH bundle：**8 个 `lightdl_*` 工具（菜单）+ 1 个 `model-training` Skill（说明书）+ 1 段常驻引导**。模型在 DSH 会话里自己决定用哪个工具、什么顺序——**无编排、无状态机**，控制流归模型。
+把 LightDL 训练助手封装成 DSH bundle：**9 个 `lightdl_*` 工具（菜单）+ 1 个 `model-training` Skill（说明书）+ 1 段常驻引导**。模型在 DSH 会话里自己决定用哪个工具、什么顺序——**无编排、无状态机**，控制流归模型。
 
 工具让模型"能动手"，Skill 让模型"知道这类任务有这套骨架、该用这些工具"。两者随同一个 bundle 分发，装着插件就自带说明书，不依赖外部 WorkBuddy 技能。
 
@@ -15,11 +15,11 @@
 
 ## 文件
 
-- `src/index.ts` — 插件主体：导出 `apply(ctx)`、`inject=['tools','subprocess','skills','systemPrompt','workingDirectory','sandboxPolicy','sandbox','fs']`、8 个 `defineTool` 工具；激活时 `ctx.skills.registerProvider()` 注册配套 Skill、`ctx.systemPrompt.section()` 注入引导段。跨插件能力全部复用总线服务，不自己造轮子。
+- `src/index.ts` — 插件主体：导出 `apply(ctx)`、`inject=['tools','subprocess','skills','systemPrompt','workingDirectory','sandboxPolicy','sandbox','fs']`、9 个 `defineTool` 工具；激活时 `ctx.skills.registerProvider()` 注册配套 Skill、`ctx.systemPrompt.section()` 注入引导段。跨插件能力全部复用总线服务，不自己造轮子。
 - `assets/model-training/SKILL.md` — 配套 Skill 正文（标准 `assets/<name>/SKILL.md` 位置）：工具菜单说明、实验骨架、三道护栏、目录约定、微调现实边界。frontmatter 的 `description` 是唯一真相源。与 WorkBuddy 技能 `~/.workbuddy/skills/model-training/SKILL.md` 同源（DSH 版把命令示例换成 `lightdl_*` 工具参数）。
 - `package.json` — bundle 清单：包名 `@lightdl/tools`，`dsh.bundle.patch` 指向下面的 patch。
 - `cordis.patch.yml` — bundle patch：以包名 `@lightdl/tools` 声明 row（不写绝对路径，默认用 schema 默认值），并启用 DSH 内置「浏览器」右侧栏 tab。
-- `scripts/` — 插件自带的 Python 工具脚本（`harness.py`、`prepare.py`、`split.py`、`make_scorer.py`、`infer.py`、`dashboard.py` 等），默认 `scriptsDir` 按模块自身位置解析到 `<包目录>/scripts`，不需要任何绝对路径。所有脚本的 `ROOT = Path.cwd()`（实验目录），产物不写插件包。
+- `scripts/` — 插件自带的 Python 工具脚本（`harness.py`、`prepare.py`、`split.py`、`make_scorer.py`、`infer.py`、`dashboard.py`、`fetch_dataset.py` 等），默认 `scriptsDir` 按模块自身位置解析到 `<包目录>/scripts`，不需要任何绝对路径。所有脚本的 `ROOT = Path.cwd()`（实验目录），产物不写插件包。
 - `pyproject.toml` + `uv.lock` — Python 运行时依赖声明与锁文件（仅 `swanlab[dashboard]` 及其传递依赖，含看板后端 `swanboard`），由 uv 管理、装进包内 `.venv`，不污染系统 Python。
 - `.gitignore` — 排除 `.venv/` 与 `__pycache__/`（本地运行时产物，不随包分发）。
 - `node_modules` — 本地开发时指向 DSH runtime 的 node_modules 的符号链接（让 ESM 能解析 `@deepseek-ai/*`），不进 git。
@@ -67,10 +67,11 @@ dsh web --no-open
 
 终端会打印带 token 的地址（如 `http://127.0.0.1:3080/?token=xxx`），**必须带 token 访问**，否则 401。设置里填 DeepSeek API key，选工作区，即可在会话里让模型调用 `lightdl_*` 工具。插件页（左侧「插件」）能看到 `@lightdl/tools`。
 
-## 工具菜单（8 个，与 Python 脚本一一对应）
+## 工具菜单（9 个，与 Python 脚本一一对应）
 
 | 工具 | Python 脚本 | 作用 |
 |---|---|---|
+| `lightdl_fetch_dataset` | fetch_dataset.py | 联网搜索/下载数据集（HuggingFace Hub / 直链 / `hf://` 仓库，可选单次 proxy、解压） |
 | `lightdl_setup_experiment` | setup_experiment.py | 建空实验骨架（git 仓库 + 空 data/ + 脚手架） |
 | `lightdl_split` | split.py | 格式无关的机械切分（可选） |
 | `lightdl_make_scorer` | make_scorer.py | 生成 prepare.py 骨架（可选） |
@@ -81,6 +82,15 @@ dsh web --no-open
 | `lightdl_dashboard` | dashboard.py | 起/复用 SwanLab 离线看板，返回可在 DSH 内嵌打开的 URL |
 
 Python 脚本是单一真相源（随包放在 `scripts/`，也在 WorkBuddy 技能 `~/.workbuddy/skills/model-training/scripts/` 有一份），本插件只做"注册 + 转发参数 + 回传输出"。
+
+### 数据集联网获取（不依赖 DSH 默认联网）
+
+DSH 官方 `web_fetch` 只抓网页文本、拒绝二进制/压缩包，且部署代理不可用时抓不到数据；`lightdl_fetch_dataset` 独立提供「搜索 + 下载」：
+
+- 搜索：`mode="search"`, `query="sentiment analysis"` → 查 HuggingFace Hub 公开 datasets API，返回数据集 id。
+- 下载：`mode="download"`, `url="<直链>"` 或 `url="hf://<owner>/<repo>"`, `dest="data/raw"`（相对实验目录，经 `fs.resolve/contains` 收归）→ 落盘到当前会话工作区，可选 `extract=true` 解压。
+- 代理：传 `proxy="http://127.0.0.1:11888"`（按本机实际端口）只作用于本次请求，不改 DSH 全局联网；未传时沿用子进程继承的环境代理。
+- 安全：仅 http/https、拒绝私网/回环地址与危险重定向、大小上限（默认 200MB / 硬顶 1GB）、zip-slip 防护；不猜数据格式、不切分、不写死 pipeline。
 
 ## 面板：训练曲线如何作为 UI 直接显示在 DSH 里
 
