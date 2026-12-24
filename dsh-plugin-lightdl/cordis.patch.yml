@@ -6,8 +6,9 @@
 #
 # 不写绝对路径：config 留空时用插件 schema 默认值——
 #   scriptsDir = <本包>/scripts（按模块自身位置解析）
-#   workspace  = 启动 dsh 时的工作目录（process.cwd()）
-# 确需覆盖时在 lightdl 行下加 config: { scriptsDir: ..., workspace: ... }。
+#   python     = 空字符串（自动：优先 <包目录>/.venv，缺失时首次调用工具前自动 uv sync 创建）
+# 可配 config 键仅有 scriptsDir 和 python（python 为自定义解释器绝对路径）；
+# 工作目录由 ctx.workingDirectory.ensure(agent) 按会话决定，不可配置覆盖。
 - insert:
     - id: lightdl
       name: '@lightdl/tools'

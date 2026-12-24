@@ -1,26 +1,66 @@
 {
   "name": "@lightdl/tools",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "LightDL training tools as a DeepSeek Harness bundle",
-  "main": "src/index.ts",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "lightdl",
+    "model-training",
+    "swanlab"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/easy66666666/dsh-easy-train.git",
+    "directory": "dsh-plugin-lightdl"
+  },
+  "homepage": "https://github.com/easy66666666/dsh-easy-train#readme",
+  "bugs": {
+    "url": "https://github.com/easy66666666/dsh-easy-train/issues"
+  },
+  "main": "lib/index.js",
+  "icon": "./icon.svg",
+  "files": [
+    "src",
+    "lib",
+    "scripts",
+    "assets",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "pyproject.toml",
+    "uv.lock",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
-    ".": "./src/index.ts",
+    ".": "./lib/index.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
+  "engines": {
+    "dsh": ">=0.3.0-rc.4 <0.4.0",
+    "node": ">=22.18.0"
+  },
   "dsh": {
+    "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
   },
+  "scripts": {
+    "build": "node build.mjs"
+  },
   "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.1",
     "yaml": "^2.4.2"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
-    "@deepseek-ai/schemastery": "*",
     "@deepseek-ai/dsh-tools": "*",
     "@deepseek-ai/dsh-skill": "*",
     "@deepseek-ai/dsh-system-prompt": "*",

@@ -1,12 +1,13 @@
 # @easy66666666/dsh-easy-train — DSH 轻量模型训练插件
 
-一个 DSH（DeepSeek Harness）插件仓库。核心产物是 `dsh-plugin-lightdl/`：把 LightDL 训练助手封装成 DSH bundle，让模型在会话里自己组织传统轻量模型的训练、评估、推理与实验管理。
+一个 DSH（DeepSeek Harness）插件仓库。把 LightDL 训练助手封装成 DSH bundle，让模型在会话里自己组织轻量模型的训练、评估、推理与实验管理。
 
-- npm（占位包）：`https://www.npmjs.com/package/@easy66666666/dsh-easy-train`
+- npm（正式 DSH bundle）：`https://www.npmjs.com/package/@easy66666666/dsh-easy-train`（≥ `0.1.0` 起携带完整插件代码，不再是占位包）
 - 仓库：`https://github.com/easy66666666/dsh-easy-train`
-- cordis 插件 id：`lightdl-tools`；bundle 包名：`@lightdl/tools`
+- 根包 bundle：包名与行 `name` 均为 `@easy66666666/dsh-easy-train`，入口 `index.js` 再导出到编译产物 `dsh-plugin-lightdl/lib/index.js`
+- 本地开发子包：目录 `dsh-plugin-lightdl/` 自身也是合规 bundle，包名 `@lightdl/tools`，供本机 `link:` 开发使用
 
-> 仓库根是一个最小 npm 占位包（保留 npm 发布流水线与 `npm test`），真正的功能在 `dsh-plugin-lightdl/` 子目录。两层互不干扰：改插件不会破坏根 npm 的 `ci → test → publish` 流程。
+> 根包与子包共用同一份 `src/`、`scripts/`、`assets/`、`pyproject.toml` 源码。npm 发布只发根包 `@easy66666666/dsh-easy-train`，通过 `files` 白名单把子目录运行资产一起打包，避免依赖私有子包。
 
 ## 设计原则
 
@@ -25,13 +26,15 @@
 | 路径 | 说明 |
 |---|---|
 | `dsh-plugin-lightdl/` | DSH bundle：`@lightdl/tools`（9 工具 + `model-training` Skill + 常驻引导段） |
-| `dsh-plugin-lightdl/src/index.ts` | 插件主体，跨插件能力全部走 cordis 总线 |
+| `dsh-plugin-lightdl/src/index.ts` → `lib/index.js` | 插件主体源码与转译产物（跨插件能力全部走 cordis 总线；npm 包内入口必须是 `.js`，因为 Node 拒绝剥离 `node_modules` 下 `.ts` 的类型） |
 | `dsh-plugin-lightdl/assets/model-training/SKILL.md` | 配套 Skill 正文（标准 `assets/<name>/SKILL.md` 位置） |
 | `dsh-plugin-lightdl/assets/swanboard-theme/` | 离线看板浅色主题覆盖层 + 指标说明卡片增强（`lightdl-theme.css` / `lightdl-overview.js`） |
 | `dsh-plugin-lightdl/scripts/` | 插件自带 Python 工具脚本（harness/prepare/split/infer/dashboard/fetch_dataset/swanboard_theme 等） |
 | `dsh-plugin-lightdl/cordis.patch.yml` | bundle patch：声明插件行，启用 DSH 内置「浏览器」右侧栏 tab |
 | `dsh-plugin-lightdl/pyproject.toml` + `uv.lock` | Python 依赖与锁文件（含 swanlab[dashboard]、训练运行时依赖），由 uv 管理、装进包内 `.venv` |
-| `index.js` / `test/index.test.js` | 根占位包入口与冒烟测试（保留 npm 流水线） |
+| 根 `cordis.patch.yml` / `index.js` / `icon.svg` | 根 npm bundle 的 patch（插入 `name: '@easy66666666/dsh-easy-train'`）、入口与图标 |
+| `dsh-plugin-lightdl/locale/*.json` / `icon.svg` / `LICENSE` | 合规展示元数据（`meta.title` / `meta.description`）、36×36 图标与许可证（子包同样齐全） |
+| `test/index.test.js` | 根包 bundle 合规测试（patch 行名与包名一致、files 覆盖运行文件、locale/icon/LICENSE/engines 齐全） |
 | `.github/workflows/publish.yml` | 打 `v*` tag 触发 `npm ci → npm test → npm publish`（OIDC Trusted Publishing，仓库名须与 `package.json` 的 `repository.url` 一致） |
 
 README 分工：本文件是仓库级入口；插件的安装、配置、面板、多租户隔离等细节见 [`dsh-plugin-lightdl/README.md`](dsh-plugin-lightdl/README.md)。
@@ -52,18 +55,27 @@ README 分工：本文件是仓库级入口；插件的安装、配置、面板�
 
 ## 安装
 
+**方式 A：安装已发布的 npm bundle（推荐正式使用）**
+
+在 DSH 的 **插件 → 添加插件** 中输入 `@easy66666666/dsh-easy-train`（由 `plugin_manager` 的 `install_bundle` 安装），或用 CLI：
+
 ```sh
-# 1) Python 运行时（包内 uv 隔离，不污染系统 Python）
-cd dsh-plugin-lightdl && uv sync && cd ..
-
-# 2) 把 bundle 装进 web profile
-dsh plugin --profile web add ./dsh-plugin-lightdl
-
-# 3) 启动（纯 profile，无需 --patch）
+dsh plugin --profile web add @easy66666666/dsh-easy-train
 dsh web --no-open
 ```
 
-终端会打印带 token 的地址，必须带 token 访问。设置里填模型 API key、选工作区，即可在会话里让模型调用 `lightdl_*` 工具；左侧「插件」页能看到 `@lightdl/tools`，可启用/禁用。
+**方式 B：本地目录开发安装**
+
+```sh
+# 可选预建 Python 运行时（不建也行，首次调用 lightdl_* 工具会自动 uv sync）
+cd dsh-plugin-lightdl && uv sync && cd ..
+dsh plugin --profile web add ./dsh-plugin-lightdl   # 本地包名 @lightdl/tools
+dsh web --no-open
+```
+
+终端会打印带 token 的地址，必须带 token 访问。设置里填模型 API key、选工作区，即可在会话里让模型调用 `lightdl_*` 工具；左侧「插件」页显示本地化标题与图标（`LightDL 轻量训练` / `LightDL training`），可启用/禁用。
+
+**Python 运行时**：无需手动建 venv。插件首次调用工具时优先复用 `<包目录>/.venv`，缺失则在后台自动执行一次 `uv sync --frozen --project <包目录>`（需本机有 `uv` CLI 和首次下载依赖的网络；不会静默回退到缺依赖的系统 `python3`）。也可在 `config.python` 中显式指定解释器路径。
 
 ## 训练曲线面板
 
@@ -96,13 +108,20 @@ holdout 揭盲分不进 swanlog，只写 `summary.json`；看板只读，不碰�
 ## 开发
 
 ```sh
-npm ci       # 根占位包依赖
-npm test     # 根包冒烟测试
+npm ci       # 安装根包依赖（仅 yaml 与 @deepseek-ai/schemastery，均为 npm 公共包）
+npm test     # 校验 bundle patch、files、locale、icon 等规范项
 ```
 
-改 `dsh-plugin-lightdl/` 后因为 pnpm 用 link 协议（符号链接），无需重装，重启 web 即可生效。插件版本随 tag 独立演进，不占用根 npm 包的 `v*` 发布流水线。
+改 `dsh-plugin-lightdl/src/index.ts` 后需重建编译入口（`lib/index.js` 随 git 提交，CI 的 `npm ci → npm test` 不依赖 TypeScript）：
 
-根包发版：bump `package.json` 的 `version` 后打 `v*` tag（如 `v0.0.4`）推送，GitHub Actions 走 OIDC Trusted Publishing 自动 `npm publish`。**仓库名须与 `package.json` 的 `repository.url` 保持一致**，改名后需同步更新 `repository.url` 并在 npmjs.com 重建 Trusted Publisher 连接。
+```sh
+cd dsh-plugin-lightdl
+npm exec --yes --package=typescript -- node build.mjs
+```
+
+其余目录改动因为 pnpm 用 link 协议（符号链接），无需重装，按 HMR/重组合刷新即可生效；准备提交前把子目录改动同步进 git 并确认根包 `files` 仍覆盖所有新增运行目录。
+
+根包发版：bump 根 `package.json` 的 `version` 后打与版本一致的 `v*` tag（如版本 `0.1.0` 对应 `git tag v0.1.0 && git push origin v0.1.0`），GitHub Actions 自动执行 `npm ci → npm test → npm publish`（OIDC Trusted Publishing）。**包名 `name`、仓库名与 `package.json` 的 `repository.url` 需保持稳定**：根包名已绑定 npm 上的 Trusted Publisher，改包名或改 GitHub 仓库名都需要在 npmjs.com 重建 Trusted Publisher 连接。
 
 ## License
 

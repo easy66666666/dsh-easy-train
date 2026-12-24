@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "LightDL 轻量训练",
+    "description": "面向 DSH 的轻量模型训练、评估、推理与实验管理套件。提供 model-training 技能和 9 个并列的 lightdl_* 工具（fetch_dataset 数据集搜索下载、setup_experiment 建实验、split 切分、make_scorer 评分器、trial 记账实验、status 进度、infer 推理、dashboard 曲线看板、finalize 一次性揭盲），并带评分隔离、预算硬顶与 holdout 单次揭盲三道护栏；训练曲线与样例预测图通过本地 SwanLab 离线看板展示，点击工具返回的链接即可在右侧栏「浏览器」标签页内嵌查看。限制与说明：首次调用工具时会自动执行 uv sync 在插件目录创建隔离的 Python .venv（需本机安装 uv CLI 且首次下载依赖需要联网；也可通过 config.python 指定已装好依赖的解释器）。非完全权限模式下的脚本写面沙箱依赖系统沙箱后端（macOS sandbox-exec 或 Linux bubblewrap），不可用时可将会话权限切至 danger-full-access。SwanLab 仅离线本地记录，不上传云端。启用本 bundle 会同时启用内置右侧栏「浏览器」标签页。"
+  }
+}

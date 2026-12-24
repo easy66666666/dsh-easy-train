@@ -7,9 +7,14 @@ import Schema from '@deepseek-ai/schemastery'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import { BUNDLED_SKILL_RANK, type SkillCandidate } from '@deepseek-ai/dsh-skill'
 import { parse as parseYaml } from 'yaml'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync, accessSync, constants } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+
+const execFileAsync = promisify(execFile)
 
 export const name = 'lightdl-tools'
 
@@ -31,7 +36,84 @@ const VENV_PYTHON = process.platform === 'win32'
   : path.join(PACKAGE_ROOT, '.venv', 'bin', 'python')
 function resolvePython(): string {
   if (existsSync(VENV_PYTHON)) return VENV_PYTHON
-  return 'python3'
+  return ''
+}
+
+function isExecutable(file: string): boolean {
+  try {
+    accessSync(file, process.platform === 'win32' ? constants.F_OK : constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function findUvBinary(): string | undefined {
+  const exe = process.platform === 'win32' ? 'uv.exe' : 'uv'
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)
+  for (const dir of dirs) {
+    const candidate = path.join(dir, exe)
+    if (isExecutable(candidate)) return candidate
+  }
+  const home = os.homedir()
+  for (const candidate of [
+    path.join(home, '.local', 'bin', exe),
+    path.join(home, '.cargo', 'bin', exe),
+    path.join('/opt/homebrew/bin', exe),
+    path.join('/usr/local/bin', exe),
+  ]) {
+    if (isExecutable(candidate)) return candidate
+  }
+  return undefined
+}
+
+let venvBootstrap: Promise<string> | undefined
+
+/**
+ * 自动解析/准备 Python 解释器，绝不静默回退到缺依赖的系统 python3：
+ * 1. config.python 显式指定时优先使用；
+ * 2. 包目录下已有 uv 管理的 .venv 时直接复用；
+ * 3. 全新安装（npm/git）没有 .venv 时，首次调用工具前执行一次 `uv sync --frozen --project <包目录>` 自动创建。
+ *    不在 apply() 阶段同步执行，避免首次装机下载依赖阻塞 DSH 启动；失败后清空缓存 Promise 允许重试。
+ */
+async function ensurePython(configured: string): Promise<string> {
+  if (configured.trim() !== '') return configured
+  if (existsSync(VENV_PYTHON)) return VENV_PYTHON
+  if (venvBootstrap === undefined) {
+    venvBootstrap = (async () => {
+      const uv = findUvBinary()
+      if (uv === undefined) {
+        throw new Error([
+          `lightdl: 插件 Python 环境尚未初始化（缺少 ${VENV_PYTHON}），且 PATH 与常见位置均未找到 uv。`,
+          '请先安装 uv（https://docs.astral.sh/uv/getting-started/installation/），然后重试本工具；或在插件 config.python 中指定已安装依赖的解释器路径。',
+        ].join('\n'))
+      }
+      try {
+        await execFileAsync(uv, ['sync', '--frozen', '--project', PACKAGE_ROOT], {
+          timeout: 20 * 60 * 1000,
+          maxBuffer: 8 * 1024 * 1024,
+          windowsHide: true,
+          env: { ...process.env, UV_NO_PROGRESS: '1' },
+        })
+      } catch (error) {
+        const err = error as { stderr?: string; stdout?: string; message?: string }
+        const detail = (err.stderr || err.stdout || err.message || String(error)).trim().slice(-2000)
+        throw new Error([
+          `lightdl: 首次自动创建 Python 环境失败（uv sync --frozen --project "${PACKAGE_ROOT}"）。`,
+          detail ? `[uv 输出尾部]\n${detail}` : '',
+          '请检查网络/uv 状态后重试，或在插件目录手动执行 uv sync 后重试。',
+        ].filter(Boolean).join('\n'))
+      }
+      if (!existsSync(VENV_PYTHON)) {
+        throw new Error(`lightdl: uv sync 执行完成但未找到解释器 ${VENV_PYTHON}，请检查 uv Python 环境配置。`)
+      }
+      return VENV_PYTHON
+    })().catch(error => {
+      venvBootstrap = undefined
+      throw error
+    })
+  }
+  return venvBootstrap
 }
 
 const SKILL_NAME = 'model-training'
@@ -61,7 +143,7 @@ export interface Config {
 
 export const Config: Schema<Config> = Schema.object({
   scriptsDir: Schema.string().default(BUNDLED_SCRIPTS),
-  python: Schema.string().default(resolvePython()),
+  python: Schema.string().default(''),
 })
 
 /** 把一次 Python 脚本调用渲染成模型可读文本。非零退出显式打标，避免被当成“空结果”。 */
@@ -105,7 +187,6 @@ class SandboxUnavailableHint extends SandboxUnavailableError {
 
 export function apply(ctx: Context, config: Config) {
   const scriptsDir = config.scriptsDir
-  const pythonBin = config.python || resolvePython()
 
   // ---- Skill：走 ctx.skills 标准 provider（source=bundled / rank=BUNDLED_SKILL_RANK / resourceBase / locator）----
   // 说明书随包发布，frontmatter 单一真相源，沿用官方 dsh-skill-office 的 registerProvider 模式。
@@ -153,7 +234,7 @@ export function apply(ctx: Context, config: Config) {
     interpolate: false,
   })
 
-  console.log('[lightdl-tools] plugin loaded; scriptsDir=' + scriptsDir + '; skill=' + SKILL_NAME + '; python=' + pythonBin)
+  console.log('[lightdl-tools] plugin loaded; scriptsDir=' + scriptsDir + '; skill=' + SKILL_NAME + '; python=' + (config.python || resolvePython() || 'auto(uv sync on first call)'))
 
   /**
    * 解析本次调用的可信工作目录与沙箱策略——全部走总线，不信任模型传来的路径：
@@ -223,6 +304,7 @@ export function apply(ctx: Context, config: Config) {
         'Check the relative path, or call lightdl_setup_experiment first to create the experiment inside this workspace.',
       ].join('\n'))
     }
+    const pythonBin = await ensurePython(config.python || '')
     let argv: string[] = [pythonBin, `${scriptsDir}/${script}`, ...positional]
     // 某些脚本（setup_experiment.py）需要显式 --workspace：这里注入的是总线解析出的可信 cwd，
     // 绝不使用模型传来的绝对路径，因此仍受租户工作区闸约束。

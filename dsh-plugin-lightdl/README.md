@@ -44,7 +44,7 @@ cd dsh-plugin-lightdl
 uv sync                 # 按 uv.lock 建 .venv 并装依赖（swanlab + numpy/pillow/torch/torchvision），只此一次
 ```
 
-- 插件激活时按模块位置探测 `<包目录>/.venv/bin/python`（Windows 为 `Scripts/python.exe`）作为解释器；找不到才回退 `python3`。启动日志会打印实际用的 `python=`。
+- 解释器解析顺序：`config.python` 非空时优先 → 已有 `<包目录>/.venv/bin/python`（Windows `Scripts/python.exe`）直接复用 → 首次调用工具时自动执行一次 `uv sync --frozen --project <包目录>` 建 `.venv`（不阻塞插件启动，失败可重试；找不到 `uv` 或同步失败会给明确报错，**不会静默回退到缺依赖的系统 `python3`**）。
 - 可用 `cordis.patch.yml` 的 `config.python` 显式覆盖解释器路径。
 - `harness.py` / `dashboard.py` 内部用 `sys.executable` 起子进程，`prepare.py` / `swanlab watch` 自动继承同一个 venv。
 - **产物隔离**：所有脚本以 `cwd`（实验目录）为根，不写插件包；临时评分副本建在实验目录内、用完即删。你写的训练脚本若需额外依赖，用 `uv pip install <pkg> --python .venv/bin/python` 装进 venv，不要装全局；若 PATH 里找不到 `uv`，它通常在 `~/.local/bin/uv`（或 `~/.cargo/bin/uv`）。
@@ -135,4 +135,6 @@ harness.py trial → prepare.py 调 swanlab.log() → <实验>/swanlog/（离线
 
 `cordis.patch.yml` 的 `lightdl` 行可加 `config` 覆盖，默认（留空时）：
 - `scriptsDir` — Python 脚本目录，默认 `<包目录>/scripts`
-- `python` — Python 解释器，默认 `<包目录>/.venv/bin/python`（Windows `Scripts/python.exe`）
+- `python` — Python 解释器绝对路径，默认 `""`（自动使用 `<包目录>/.venv/bin/python`，缺失时首次调用前自动 `uv sync` 创建）
+
+本包已按 DSH bundle 规范补齐展示与分发元数据：`icon.svg`（`icon` 字段 + `./icon` 导出）、`locale/en.json` 与 `locale/zh.json`（`meta.title`/`meta.description` + `./locale/*.json` 导出）、`engines.dsh` / `engines.node`、`files` 白名单、`license` 与随包 `LICENSE`。详情页未声明 `meta.detail`，按官方规则回退展示本 README。

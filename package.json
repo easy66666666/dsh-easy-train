@@ -1,23 +1,63 @@
 {
   "name": "@easy66666666/dsh-easy-train",
-  "version": "0.0.3",
-  "description": "A minimal placeholder package, ready to be filled with real code.",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "LightDL 轻量模型训练 DSH bundle：9 个 lightdl_* 工具 + model-training 技能 + 本地 SwanLab 离线训练曲线看板",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "easy",
+    "train",
+    "lightdl",
+    "swanlab"
+  ],
+  "author": "easy66",
   "main": "index.js",
+  "icon": "./icon.svg",
   "files": [
     "index.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "dsh-plugin-lightdl/package.json",
+    "dsh-plugin-lightdl/src",
+    "dsh-plugin-lightdl/lib",
+    "dsh-plugin-lightdl/scripts",
+    "dsh-plugin-lightdl/assets",
+    "dsh-plugin-lightdl/locale",
+    "dsh-plugin-lightdl/icon.svg",
+    "dsh-plugin-lightdl/pyproject.toml",
+    "dsh-plugin-lightdl/uv.lock",
+    "dsh-plugin-lightdl/README.md",
+    "dsh-plugin-lightdl/LICENSE",
     "README.md",
     "LICENSE"
   ],
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./dsh-plugin-lightdl/locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.3.0-rc.4 <0.4.0",
+    "node": ">=22.18.0"
+  },
   "scripts": {
     "test": "node --test"
   },
-  "keywords": [
-    "dsh",
-    "easy",
-    "train"
-  ],
-  "author": "easy66",
-  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.1",
+    "yaml": "^2.4.2"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/easy66666666/dsh-easy-train.git"

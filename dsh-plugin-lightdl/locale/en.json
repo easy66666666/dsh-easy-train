@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "LightDL training",
+    "description": "Lightweight model training, evaluation, inference and experiment tracking for DSH. Provides the model-training skill and 9 lightdl_* tools (fetch_dataset, setup_experiment, split, make_scorer, trial, status, infer, dashboard, finalize) to fetch datasets from HuggingFace/ModelScope, build isolated experiments with deterministic scorers, trial budgets and a one-time holdout reveal, and view curves plus sample predictions in a local SwanLab dashboard inside the right-sidebar Browser tab. Limitations: on first tool call the plugin runs uv sync to create its own Python .venv (requires the uv CLI and network access for initial downloads, or pre-set config.python to an interpreter with dependencies installed). Sandbox-confined tool execution requires a working sandbox backend (macOS Seatbelt or Linux bubblewrap); switch to danger-full-access on hosts without one. SwanLab runs offline locally and never uploads metrics to the cloud. Enabling this bundle also enables the built-in Browser sidebar tab."
+  }
+}
