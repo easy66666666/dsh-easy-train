@@ -164,7 +164,7 @@ def main():
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from swanboard_theme import ensure_theme_patch
-        ensure_theme_patch(verbose=True)
+        ensure_theme_patch(swanlog=swanlog, verbose=True)
     except Exception as e:
         print(f"（主题补丁跳过：{e}）")
 

@@ -17,7 +17,7 @@
 
 - `src/index.ts` — 插件主体：导出 `apply(ctx)`、`inject=['tools','subprocess','skills','systemPrompt','workingDirectory','sandboxPolicy','sandbox','fs']`、9 个 `defineTool` 工具；激活时 `ctx.skills.registerProvider()` 注册配套 Skill、`ctx.systemPrompt.section()` 注入引导段。跨插件能力全部复用总线服务，不自己造轮子。
 - `assets/model-training/SKILL.md` — 配套 Skill 正文（标准 `assets/<name>/SKILL.md` 位置）：工具菜单说明、实验骨架、三道护栏、目录约定、微调现实边界。frontmatter 的 `description` 是唯一真相源。与 WorkBuddy 技能 `~/.workbuddy/skills/model-training/SKILL.md` 同源（DSH 版把命令示例换成 `lightdl_*` 工具参数）。
-- `assets/swanboard-theme/lightdl-theme.css` — 离线看板浅色主题覆盖层（对齐在线 swanlab.cn 的中性浅色配色），由 `scripts/swanboard_theme.py` 幂等注入 venv 内的 `swanboard/template/`。
+- `assets/swanboard-theme/` — 离线看板浅色主题覆盖层（`lightdl-theme.css` 对齐在线 swanlab.cn 的中性浅色配色；`lightdl-overview.js` 把概览「摘要」改名为「指标」并补「指标说明」卡），由 `scripts/swanboard_theme.py` 幂等注入 venv 内的 `swanboard/template/`。
 - `package.json` — bundle 清单：包名 `@lightdl/tools`，`dsh.bundle.patch` 指向下面的 patch。
 - `cordis.patch.yml` — bundle patch：以包名 `@lightdl/tools` 声明 row（不写绝对路径，默认用 schema 默认值），并启用 DSH 内置「浏览器」右侧栏 tab。
 - `scripts/` — 插件自带的 Python 工具脚本（`harness.py`、`prepare.py`、`split.py`、`make_scorer.py`、`infer.py`、`dashboard.py`、`swanboard_theme.py`、`fetch_dataset.py` 等），默认 `scriptsDir` 按模块自身位置解析到 `<包目录>/scripts`，不需要任何绝对路径。所有脚本的 `ROOT = Path.cwd()`（实验目录），产物不写插件包。
@@ -111,7 +111,7 @@ harness.py trial → prepare.py 调 swanlab.log() → <实验>/swanlog/（离线
 ```
 
 1. **数据**：`harness.py trial` 给评分器注入 `LIGHTDL_SWAN_DIR/RUN/PROJECT/META(JSON)`，`prepare.py` 的 `metric_logger()` 用 `swanlab.init(mode="local", log_dir=..., config=..., tags=..., description=..., group=...)` + `swanlab.log()` + `swanlab.finish()` 写进 `<实验>/swanlog/`（SwanLab 离线格式，不联网）。`META` 把每轮的 `model`/`dataset`/`goal`/`trial`/`change`/`reason` 自动填进 config/tags/description，看板「表格/详情」可按配置对比各轮；模板还用 `define_metric` 做指标分组、自定义 X 轴、隐藏调试图，并通过 `swanlab.Image` 展示固定验证样本的原图 + GT/PRED 预测拼图（在线示例 `train_batch2` 同款带 step 滑块图片卡；离线 `swanboard 0.1.10-beta2` 的 `text` 图卡不渲染内容，文字结论需画进图片），另有自动环境/Git/日志采集（均 `mode="local"` 实测可用）。其中 `swanlog/runs.swanlab` 是 SQLite 索引，`swanlab watch` 的 Web 看板读的就是它——绕开 `lightdl_trial` 手写采集日志只会留下单个 `run-xxx/*.swanlab`，看板打不开。
-2. **服务**：模型调用 `lightdl_dashboard` → `dashboard.py` 先校验 `swanboard` 与 `runs.swanlab`（缺失直接报明原因，不起 HTTP 500 空壳），再由 `swanboard_theme.py` 幂等套上浅色主题（重映射 `:root` 变量 + 图表卡片圆角描边 + 在线配色，不动前端逻辑；`uv sync` 重建 venv 后也会自动补齐），然后后台拉起 `swanlab watch <实验>/swanlog -p 5092`（已运行则复用）→ 输出 `PANEL_URL=http://127.0.0.1:5092/`；25s 未就绪时附 `.watch.log` 尾部。
+2. **服务**：模型调用 `lightdl_dashboard` → `dashboard.py` 先校验 `swanboard` 与 `runs.swanlab`（缺失直接报明原因，不起 HTTP 500 空壳），再由 `swanboard_theme.py` 幂等套上浅色主题（重映射 `:root` 变量 + 图表卡片圆角描边 + 在线配色，不动前端逻辑；`uv sync` 重建 venv 后也会自动补齐），并注入 `lightdl-overview.js`：把概览的「摘要」对齐在线版的「指标」卡，同时读实验目录的 `metrics.json`（`{"指标键": "计算口径", ..., "_note": "..."}`）生成「指标说明」卡与悬停 tooltip。然后后台拉起 `swanlab watch <实验>/swanlog -p 5092`（已运行则复用）→ 输出 `PANEL_URL=http://127.0.0.1:5092/`；25s 未就绪时附 `.watch.log` 尾部。
 3. **显示**：模型把 URL 贴进聊天；DSH 聊天默认 `linkOpening=sidebar`，且本 bundle 的 patch 启用了内置 `ui-sidebar-browser`（web profile 默认禁用，`disabled: false`）→ 点击链接就在右侧边栏的「浏览器」tab 里以 iframe 打开 SwanLab 看板。
    - 也可以手动：右侧栏 `+` → 「浏览器」→ 输入 `http://127.0.0.1:5092`。
    - swanlab watch 页面无 `X-Frame-Options` / CSP frame 限制（已实测），可正常 iframe 嵌入；DSH 侧 sandbox 允许脚本与同源。

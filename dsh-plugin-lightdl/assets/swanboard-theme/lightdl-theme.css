@@ -119,3 +119,21 @@ a[data-v-2b496148].active-link {
   border-color: var(--outline-default);
   background-color: var(--background-default);
 }
+
+/* 指标说明卡片：指标名带虚线下划线提示可悬停看口径 */
+.lightdl-metric-key {
+  cursor: help;
+  border-bottom: 1px dashed var(--outline-default);
+  font-weight: 500;
+}
+.lightdl-metric-desc {
+  color: var(--foreground-dimmer);
+  font-size: .8125rem;
+  line-height: 1.5;
+}
+.lightdl-metric-note {
+  margin-top: .5rem;
+  color: var(--foreground-dimmer);
+  font-size: .75rem;
+  line-height: 1.5;
+}
