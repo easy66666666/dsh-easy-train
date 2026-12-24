@@ -112,11 +112,14 @@ description: 当用户要做模型训练、微调、推理、评估、联网获�
 | 指标分组 | 指标名用 `train/loss`、`valid/acc`、`cv/f1` 前缀（`define_metric("val/*", section_name="Validation")` 可自定义组名） | 图表按组归档，不堆在一起 |
 | 自定义 X 轴 / 隐藏调试图 | `swanlab.define_metric("train/loss", x_axis="train/epoch")`、`define_metric("debug/*", hidden=True)`；须在首次 log 前调用（SDK ≥0.10.0） | 按 epoch 看曲线、折叠无关图表 |
 | 数据与预测结果（图片/表格类） | `swanlab.log({"samples/predictions": swanlab.Image(pil_img, caption=...)}, step=epoch)`；在线示例里的 `train_batch2` 就是这种图卡。把固定样本的原图拼成网格，在每格下方用 `PIL.ImageDraw` 画 `GT:` / `PRED:`（对=绿、错=红），这样同一张图同时展示输入数据和预测结果 | 图表区出现带 step 滑块的图片卡，拖动滑块看同一批样本随 epoch 变准；离线 swanboard 0.1.10-beta2 的 `text` 图卡虽有容器但内容不渲染，**文字结论要画进图片里**，别只依赖 `swanlab.Text` |
-| 媒体与分布 | `swanlab.Image` / `Text` / `Histogram` / `ECharts`（含 `confusion_matrix`/`pr_curve`/`roc_curve`） | 图表卡片展示样例预测、混淆矩阵、权重分布；`Image` 离线实测可用，`Text` 离线前端不渲染，其余先小样本验证 |
+| 媒体与分布 | 对象式 `swanlab.Image` / `Text` / `Histogram` / `ECharts`（含 `confusion_matrix`/`pr_curve`/`roc_curve`），或便捷函数 `swanlab.log_image(key=..., data=..., caption=..., step=...)` / `log_text` / `log_histogram` / `log_audio` / `log_echarts` / `log_video`（都接受 `caption`、`step`）。`Image` 可吃 PIL Image、numpy、torch Tensor、matplotlib Figure 或文件路径；`Histogram` 可吃列表 / numpy / Tensor | 图表卡片展示样例预测、混淆矩阵、权重分布；`Image` 离线实测可用，`Text` 离线前端不渲染，其余先小样本验证 |
+| 运行时读写 config | `run = swanlab.init(..., config={...})` 后，`run.config.lr` / `run.config["lr"]` 可读，也可 `run.config["new_key"]=...` 更新 | 超参在 run 内可追溯，避免和训练代码里散落的常量对不上 |
+| 异步指标 `async_log` | `fut = swanlab.async_log(heavy_metric_fn, x=..., step=epoch)`（默认 `mode="threading"`，另有 `spawn`/`fork`/`asyncio`）；`swanlab.finish()` 会等待所有未完成的异步任务 | 耗时的评估/统计放后台算，算完自动 log，不阻塞训练循环 |
+| 结束状态与失败上报 | `swanlab.finish(state="success")`（默认）/ `finish(state="crashed", error="OOM")` / `finish(state="aborted")`。程序退出时 SwanLab 会自动补 `finish()`，但显式调用更可控 | 「详情/表格」里能区分成功与崩溃 run，附错误信息便于复盘 |
 | 自动记录 | 无需代码：stdout/stderr、硬件(CPU/内存/Apple Silicon)、Python 环境与依赖、Git 分支/提交、运行耗时 | 「日志」「环境」tab，便于复现 |
 | 指标口径说明 | 在实验目录写 `metrics.json`：`{"指标键": "这个指标怎么算的", ..., "_note": "补充说明"}`；`lightdl_dashboard` 会自动把它注入离线看板 | 概览「指标」卡下面多出一张「指标说明」卡，且「指标」表里鼠标悬停指标名可直接看口径 |
 
-**云端/联网功能不要用**：`swanlab login`、`swanlab sync`、`swanlab api`（需云端登录）、通知插件、多人协作——本链路全程离线本地，用 `lightdl_dashboard` 开看板即可。
+以上均在 `swanlab 0.10.7` + `mode="local"` 实测可用。**云端/联网功能不要用**：`swanlab login`、`swanlab sync`、`swanlab api`（需云端登录）、`resume`+`id`（本地模式实测会另起一个新 run，不会续写原 run）、`reinit=True`（会结束当前 run 再开新 run，不能替代下方「幂等 init」复用同一 run）、通知插件、多人协作——本链路全程离线本地，用 `lightdl_dashboard` 开看板即可。
 3. **想画出曲线，必须在同一个 run 内多次 `swanlab.log(..., step=...)`；只在训练+验证全部结束后 `swanlab.log()` 一次，每个 run 就只有 1 个点，折线图画不出线**。不同 run 的同名指标不会被 SwanLab 自动连成一条线。所以：
    - **训练曲线（loss / 准确率随 epoch 变化）**：`swanlab.init(...)` 要在**训练开始前**调用，然后在 `train.py` 的训练循环里逐 epoch `swanlab.log({"train/loss": ..., "valid/exact_acc": ...}, step=epoch)`，最后 `swanlab.finish()`。`LIGHTDL_SWAN_*` 注入到 `prepare.py` 子进程，`prepare.py` 调 `train.train_model()` 时这些变量同样可见，train.py 可直接读。**准确率也要进曲线**：`train.py` 里逐 epoch 在验证集上算一次 acc 再 `log`（比如 `valid/exact_acc`），否则只有最终 `prepare.py` 在训练+验证结束后 log 的那一个 acc 点、画不出线。
    - **幂等 init（已盖章实验的 prepare.py 不能再改时）**：锁定的 `prepare.py` 若在 `train_model()` 之后自己又调一次 `swanlab.init()`，会报 `requires an inactive Run`。在 `train.py` 首次 init 前把 `swanlab.init` 包成幂等即可——`if swanlab.has_run(): return swanlab.get_run()`，这样 `prepare.py` 的二次 init 复用同一个 run，逐 epoch 曲线与最终验证指标写进同一条记录。
