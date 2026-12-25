@@ -137,3 +137,61 @@ a[data-v-2b496148].active-link {
   font-size: .75rem;
   line-height: 1.5;
 }
+
+/* ---- 左侧栏自适应宽度（配合 lightdl-sidebar.js）----
+ * Vue 在展开/收起时写外层内联 width（288px / 0），内层原先写死 288px。
+ * 这里内层改为跟随 --lightdl-open-w（自适应目标宽度），外层展开宽度由脚本接管；
+ * 收起时外层仍走 Vue 内联 width: 0，动画平滑且不挤压文字。 */
+.sidebar-container .sidebar-content[data-v-131ebb24] {
+  width: var(--lightdl-open-w, 208px) !important;
+}
+
+@media (min-width: 768px) {
+  .sidebar-container[data-v-131ebb24] {
+    position: relative;
+  }
+}
+
+.sidebar-container[data-v-131ebb24] {
+  max-width: 45vw;
+}
+
+/* 展开态收起按钮跟随新侧栏右缘（沿用官方 width - 40px 定位规律）；
+   收起态不覆盖，继续使用官方 topbar 位置。 */
+.close-button.close-button-sidebar-open[data-v-131ebb24] {
+  left: calc(var(--lightdl-open-w, 208px) - 40px) !important;
+}
+
+/* 窄宽度下让长实验名省略号截断，侧栏左右留白略收紧 */
+.sidebar-container .experiment-link .truncate {
+  flex: 1;
+  min-width: 0;
+}
+.sidebar-container .experiment-link[data-v-2b496148] {
+  padding-left: 12px;
+}
+.sidebar-container .experiments-container[data-v-2b496148] {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+/* 右边缘拖拽手柄 */
+#lightdl-sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 60;
+  touch-action: none;
+  background: transparent;
+  transition: background-color .15s ease;
+}
+#lightdl-sidebar-resizer:hover,
+.sidebar-container.lightdl-resizing #lightdl-sidebar-resizer {
+  background: rgba(59, 130, 246, .25);
+}
+.sidebar-container.lightdl-resizing {
+  transition: none !important;
+}

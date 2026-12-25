@@ -20,13 +20,17 @@ from pathlib import Path
 THEME_DIR = Path(__file__).resolve().parent.parent / "assets" / "swanboard-theme"
 THEME_CSS = THEME_DIR / "lightdl-theme.css"
 OVERVIEW_JS = THEME_DIR / "lightdl-overview.js"
+SIDEBAR_JS = THEME_DIR / "lightdl-sidebar.js"
 LINK_MARKER = "/assets/lightdl-theme.css"
 LINK_TAG = '<link rel="stylesheet" crossorigin href="/assets/lightdl-theme.css">'
 SCRIPT_MARKER = "/assets/lightdl-overview.js"
+SIDEBAR_SCRIPT_MARKER = "/assets/lightdl-sidebar.js"
+SIDEBAR_SCRIPT_TAG = '<script src="/assets/lightdl-sidebar.js"></script>'
 DEFS_MARKER = "/assets/lightdl-metric-defs.js"
 SCRIPT_TAGS = (
     '<script src="/assets/lightdl-metric-defs.js"></script>\n'
-    '  <script src="/assets/lightdl-overview.js"></script>'
+    '  <script src="/assets/lightdl-overview.js"></script>\n'
+    f'  {SIDEBAR_SCRIPT_TAG}'
 )
 
 # 在线版 swanlab.cn 的 --chart-1..5（#e76e50/#2a9d90/#274754/#e8c468/#f4a462）
@@ -106,6 +110,8 @@ def ensure_theme_patch(swanlog=None, verbose=False):
         # 2) 概览指标说明 JS + 指标口径数据
         if OVERVIEW_JS.is_file():
             _write_if_changed(assets / "lightdl-overview.js", OVERVIEW_JS.read_bytes(), changed, "lightdl-overview.js")
+        if SIDEBAR_JS.is_file():
+            _write_if_changed(assets / "lightdl-sidebar.js", SIDEBAR_JS.read_bytes(), changed, "lightdl-sidebar.js")
         defs = load_metric_defs(swanlog)
         defs_js = ("window.LIGHTDL_METRIC_DEFS = "
                    + json.dumps(defs, ensure_ascii=False, indent=2) + ";\n").encode("utf-8")
@@ -124,6 +130,13 @@ def ensure_theme_patch(swanlog=None, verbose=False):
                 html = html.replace("</body>", f"  {SCRIPT_TAGS}\n  </body>", 1)
             else:
                 html = html + "\n" + SCRIPT_TAGS + "\n"
+        elif SIDEBAR_SCRIPT_MARKER not in html:
+            # 老环境已经注入过 metric-defs/overview 时，单独补入侧栏自适应脚本
+            overview_tag = '<script src="/assets/lightdl-overview.js"></script>'
+            if overview_tag in html:
+                html = html.replace(overview_tag, overview_tag + "\n  " + SIDEBAR_SCRIPT_TAG, 1)
+            elif "</body>" in html:
+                html = html.replace("</body>", f"  {SIDEBAR_SCRIPT_TAG}\n  </body>", 1)
         if html != orig_html:
             index.write_text(html, encoding="utf-8")
             changed.append("index.html")

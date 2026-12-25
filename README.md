@@ -92,7 +92,7 @@ lightdl_dashboard → swanboard_theme.py 套浅色主题 + 指标说明 → swan
 
 - **离线能力**：`config` / `tags` / `description` / `group`、`define_metric` 指标分组与自定义 X 轴、`swanlab.Image` 样例预测图卡（带 step 滑块）、`async_log`、`finish(state=...)`，环境/Git/终端日志自动记录，全程不联网、不登录；云端功能（`login` / `sync` / `api` / `resume`）不用。
 - **指标口径**：实验目录放 `metrics.json`（`{"指标键": "计算口径", ..., "_note": "..."}`），`lightdl_dashboard` 注入看板，概览「指标」栏下多出「指标说明」卡，悬停指标名也能看口径。
-- **主题**：`swanboard_theme.py` 幂等套用接近在线 swanlab.cn 的浅色主题并注入指标说明；`uv sync` 重建 venv 后自动补齐，复用已运行看板时刷新即生效。
+- **主题**：`swanboard_theme.py` 幂等套用接近在线 swanlab.cn 的浅色主题并注入指标说明；`uv sync` 重建 venv 后自动补齐，复用已运行看板时刷新即生效。看板左侧栏也已改为自适应宽度（默认 `164~224px` 替代 288px，可拖拽调宽记忆、双击手柄恢复自适应）。
 - **诊断**：`lightdl_dashboard` 自动检测「每个 run 只有 1 个点」「所有 run 都没有实验配置」并打印中文修复建议。
 
 holdout 揭盲分不进 swanlog，只写 `summary.json`；看板只读，不碰账本。
