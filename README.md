@@ -79,12 +79,15 @@ dsh web --no-open
 
 ## 训练曲线面板
 
-不自研图表 UI，复用开源 SwanLab（`mode="local"`）离线看板 + DSH 内置「浏览器」右侧栏 tab：
+不自研图表 UI，复用开源 SwanLab（`mode="local"`）离线看板，提供两条内嵌入口：
+
+- **左侧栏固定「SwanLab」入口（默认显示）**：通过官方 `dsh.client` + `client.js` 注册 `sidebar.panellist` 导航行（图标 + 名称，`order: 20`）和 `main` 主面板，点击即在中间主区域全宽打开 SwanLab 页面，不依赖某个会话的聊天链接。看板未运行时面板内可直接选实验目录（自动列出候选）与端口一键启动；顶部有「刷新 / 目录端口 / 新窗口打开」。后端走插件自带 `GET/POST /lightdl/api/dashboard`（仅已认证的 `owner` 可访问）。用户可悬停该行点「取消固定」收进「更多」菜单（DSH 官方设计，只有「插件」不可取消固定）。
+- **聊天链接 → 右侧「浏览器」tab**：工具调用后把 `PANEL_URL` 贴进会话，点击在右侧「浏览器」tab 内嵌打开（`ui-sidebar-browser` 已由 patch 启用）。
 
 ```
 harness.py trial → prepare.py / train.py 调 swanlab.log() → <实验>/swanlog/（离线文件）
 lightdl_dashboard → swanboard_theme.py 套浅色主题 + 指标说明 → swanlab watch → http://127.0.0.1:5092
-返回链接 → 点击 → DSH 右侧「浏览器」tab（iframe）内嵌显示
+左侧栏「SwanLab」点击 / 聊天返回链接点击 → 中栏主面板 或 右侧「浏览器」tab（iframe）内嵌显示
 ```
 
 - **离线能力**：`config` / `tags` / `description` / `group`、`define_metric` 指标分组与自定义 X 轴、`swanlab.Image` 样例预测图卡（带 step 滑块）、`async_log`、`finish(state=...)`，环境/Git/终端日志自动记录，全程不联网、不登录；云端功能（`login` / `sync` / `api` / `resume`）不用。

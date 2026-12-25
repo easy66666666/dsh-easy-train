@@ -59,3 +59,21 @@ test('display metadata (locales, icon, license, engines) follows DSH checklist',
   assert.ok(existsSync(path.join(root, 'LICENSE')))
   assert.ok(existsSync(path.join(root, 'dsh-plugin-lightdl/LICENSE')))
 })
+
+test('web client declares dsh.client, ./client export and matching ModuleLoader id', () => {
+  assert.equal(manifest.dsh?.client?.platform, 'web')
+  const clientExport = manifest.exports?.['./client']
+  assert.ok(typeof clientExport === 'string', 'exports["./client"] required')
+  const clientPath = path.resolve(root, clientExport)
+  assert.ok(existsSync(clientPath), 'client.js bundle must exist')
+  assert.ok(manifest.files.includes(clientExport.replace(/^\.\//, '')))
+  const code = readFileSync(clientPath, 'utf8')
+  assert.match(code, /window\.__ModuleLoader__\.load\(/)
+  assert.ok(code.includes(`id: '${manifest.name}'`), 'ModuleLoader id must equal package.json name')
+  assert.ok(!code.includes('__LIGHTDL_PACKAGE_ID__'), 'template placeholder must be substituted')
+
+  const subManifest = JSON.parse(readFileSync(path.join(root, 'dsh-plugin-lightdl/package.json'), 'utf8'))
+  assert.equal(subManifest.dsh?.client?.platform, 'web')
+  const subCode = readFileSync(path.resolve(root, 'dsh-plugin-lightdl', subManifest.exports['./client']), 'utf8')
+  assert.ok(subCode.includes(`id: '${subManifest.name}'`))
+})

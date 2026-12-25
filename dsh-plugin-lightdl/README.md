@@ -112,12 +112,14 @@ harness.py trial → prepare.py 调 swanlab.log() → <实验>/swanlog/（离线
 
 1. **数据**：`harness.py trial` 给评分器注入 `LIGHTDL_SWAN_DIR/RUN/PROJECT/META(JSON)`，`prepare.py` 的 `metric_logger()` 用 `swanlab.init(mode="local", log_dir=..., config=..., tags=..., description=..., group=...)` + `swanlab.log()` + `swanlab.finish()` 写进 `<实验>/swanlog/`（SwanLab 离线格式，不联网）。`train.py` / 评分器还可用官方 SwanLab-Skill 的离线安全 SDK 写法：`log_image()` / `log_text()` / `log_histogram()` 等便捷函数、`run.config` 运行时读写、`async_log()` 后台指标、`finish(state="crashed", error=...)` 失败上报——均在 `swanlab 0.10.7` + `mode="local"` 实测通过；`resume`+`id` / `reinit=True` 会另起新 run，不适合本链路。`META` 把每轮的 `model`/`dataset`/`goal`/`trial`/`change`/`reason` 自动填进 config/tags/description，看板「表格/详情」可按配置对比各轮；模板还用 `define_metric` 做指标分组、自定义 X 轴、隐藏调试图，并通过 `swanlab.Image` 展示固定验证样本的原图 + GT/PRED 预测拼图（在线示例 `train_batch2` 同款带 step 滑块图片卡；离线 `swanboard 0.1.10-beta2` 的 `text` 图卡不渲染内容，文字结论需画进图片），另有自动环境/Git/日志采集（均 `mode="local"` 实测可用）。其中 `swanlog/runs.swanlab` 是 SQLite 索引，`swanlab watch` 的 Web 看板读的就是它——绕开 `lightdl_trial` 手写采集日志只会留下单个 `run-xxx/*.swanlab`，看板打不开。
 2. **服务**：模型调用 `lightdl_dashboard` → `dashboard.py` 先校验 `swanboard` 与 `runs.swanlab`（缺失直接报明原因，不起 HTTP 500 空壳），再由 `swanboard_theme.py` 幂等套上浅色主题（重映射 `:root` 变量 + 图表卡片圆角描边 + 在线配色，不动前端逻辑；`uv sync` 重建 venv 后也会自动补齐），并注入 `lightdl-overview.js`：把概览的「摘要」对齐在线版的「指标」卡，同时读实验目录的 `metrics.json`（`{"指标键": "计算口径", ..., "_note": "..."}`）生成「指标说明」卡与悬停 tooltip。然后后台拉起 `swanlab watch <实验>/swanlog -p 5092`（已运行则复用）→ 输出 `PANEL_URL=http://127.0.0.1:5092/`；25s 未就绪时附 `.watch.log` 尾部。
-3. **显示**：模型把 URL 贴进聊天；DSH 聊天默认 `linkOpening=sidebar`，且本 bundle 的 patch 启用了内置 `ui-sidebar-browser`（web profile 默认禁用，`disabled: false`）→ 点击链接就在右侧边栏的「浏览器」tab 里以 iframe 打开 SwanLab 看板。
-   - 也可以手动：右侧栏 `+` → 「浏览器」→ 输入 `http://127.0.0.1:5092`。
+3. **显示（两条固定入口）**：
+   - **左侧栏固定导航入口（推荐，已内置）**：bundle 通过官方 `dsh.client` 双端声明（`client.js`）把图标 + 标签注册进 `sidebar.panellist`（`order: 20`，位于「插件」「自动化任务」之后，不随会话列表增删而移动），点击在 root `main` 主区面板里全宽内嵌 SwanLab 页面。面板顶部工具栏支持「刷新 / 目录端口 / 新窗口打开」；若看板未运行，页面内可直接选目录、选端口一键启动。左侧行默认固定显示，用户也可通过悬停行尾的取消固定图标把它收进「更多」菜单（DSH 官方交互，只有 `plugins` 为系统级不可取消固定）。
+   - **聊天链接 → 右侧栏「浏览器」tab**：模型调 `lightdl_dashboard` 后把 `PANEL_URL` 贴进聊天；DSH 聊天默认 `linkOpening=sidebar`，且本 bundle 的 patch 启用了 `ui-sidebar-browser`（`disabled: false`）→ 点击链接就在右侧边栏的「浏览器」tab 内嵌打开。也可手动：右侧栏 `+` → 「浏览器」→ 输入 `http://127.0.0.1:5092`。
    - swanlab watch 页面无 `X-Frame-Options` / CSP frame 限制（已实测），可正常 iframe 嵌入；DSH 侧 sandbox 允许脚本与同源。
-4. **边界**：holdout 揭盲分不进 swanlog，只写 `summary.json`；看板只读，不碰账本。
-
-> 后续可选：写一个小 client 插件注册专属 `sidebarRight` tab 类型（`ctx.sidebarRightTabs.register`）把看板嵌成「训练面板」固定 tab，或往 `sessionPanel` 加一个指标分栏；当前用内置浏览器 tab 已能达到同样效果，零自研 UI。
+4. **左侧栏面板后端接口**：Host 端通过 `ctx.inject(['webServer'])` 挂载 `GET/POST /lightdl/api/dashboard`（`auth: 'required'`，且仅 `owner` Peer 可用）：
+   - `GET` 探测 `127.0.0.1:<port>`（默认 5092）是否在跑，并在近期会话工作区（每次 `lightdl_*` 工具调用记录）下做有界扫描列出含 `swanlog/` 的实验目录候选；
+   - `POST { cwd?, port? }` 以参数数组方式调用插件 venv 的 `dashboard.py --port <port>`（无 shell 拼接，带端口级并发去重与 90s 超时），复用原有主题补丁、索引校验与中文报错逻辑。
+5. **边界**：holdout 揭盲分不进 swanlog，只写 `summary.json`；看板只读，不碰账本。客户端代码遵循官方 UI 规范：只 `require('react')`、使用 `--dsw-alias-*` 主题 token、走 `ctx.locale` 中英文词典与 `ctx.slots.inject` 生命周期托管，不 require 其他 Harness client 包。
 
 ## 多租户隔离（对齐 account 插件）
 

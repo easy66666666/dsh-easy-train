@@ -4,12 +4,32 @@
 // 运行方式（typescript 仅作开发工具，不进运行时 dependencies）：
 //   npm exec --yes --package=typescript -- node build.mjs
 import { createRequire } from 'node:module'
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const dir = path.dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
+
+// 1) Client bundle: plain self-contained JS wrapping window.__ModuleLoader__.load.
+//    The module id MUST equal the package name that Loader rows reference:
+//    - local dev profile installs subpackage @lightdl/tools
+//    - root npm package @easy66666666/dsh-easy-train ships its own cordis.patch.yml row
+function writeClient(targetDir, pkgName) {
+  const template = readFileSync(path.join(dir, 'src', 'client.template.js'), 'utf8')
+  const pkg = JSON.parse(readFileSync(path.join(targetDir, 'package.json'), 'utf8'))
+  const code = template.replaceAll('__LIGHTDL_PACKAGE_ID__', pkg.name || pkgName)
+  writeFileSync(path.join(targetDir, 'client.js'), code, 'utf8')
+  console.log(`built client.js for ${pkg.name || pkgName}`)
+}
+writeClient(dir, '@lightdl/tools')
+const repoRoot = path.resolve(dir, '..')
+if (existsSync(path.join(repoRoot, 'package.json'))) {
+  const rootPkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
+  if (rootPkg.dsh?.client) writeClient(repoRoot, rootPkg.name)
+}
+
+// 2) Host entry: src/index.ts -> lib/index.js
 const ts = require('typescript')
 
 const sourcePath = path.join(dir, 'src', 'index.ts')

@@ -131,7 +131,7 @@ description: 当用户要做模型训练、微调、推理、评估、联网获�
 **怎么打开面板**
 
 - 至少跑完一轮 `lightdl_trial` 后，调 `lightdl_dashboard`，参数 `cwd` 填**相对 session 工作区**的实验目录（例如 `experiments/exp-001`），不要传绝对路径；可选 `port` 默认 5092。
-- 工具会起/复用 `swanlab watch` 并打印 `PANEL_URL=http://127.0.0.1:5092/`。把该链接贴进回复，DSH 默认在右侧边栏「浏览器」tab 内嵌打开，即训练曲线看板。反复调用是幂等的，不会重复起服务。
+- 工具会起/复用 `swanlab watch` 并打印 `PANEL_URL=http://127.0.0.1:5092/`。把该链接贴进回复，DSH 默认在右侧边栏「浏览器」tab 内嵌打开，即训练曲线看板。反复调用是幂等的，不会重复起服务。用户也可以随时点击 DSH **左侧栏固定的「SwanLab」入口**，在中栏直接查看同一个看板（未运行时在页面里一键启动）。
 - 依赖已随插件的 uv venv 装好（`swanlab[dashboard]` 含 `swanboard`），不需要自己 `pip install`，也不要用系统 Python 的 swanlab 去启动 watch。
 
 **报错对照表**

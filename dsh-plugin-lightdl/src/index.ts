@@ -7,14 +7,94 @@ import Schema from '@deepseek-ai/schemastery'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import { BUNDLED_SKILL_RANK, type SkillCandidate } from '@deepseek-ai/dsh-skill'
 import { parse as parseYaml } from 'yaml'
-import { readFileSync, existsSync, accessSync, constants } from 'node:fs'
+import { readFileSync, existsSync, accessSync, statSync, readdirSync, constants } from 'node:fs'
 import { execFile } from 'node:child_process'
+import http from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { promisify } from 'node:util'
 import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 
 const execFileAsync = promisify(execFile)
+
+// 侧栏 SwanLab 面板使用的运行期状态（仅内存缓存，不是会话真相源）。
+const recentWorkspaceDirs: string[] = []
+const dashboardStartJobs = new Map<number, Promise<Record<string, unknown>>>()
+
+function rememberWorkspaceDir(...dirs: string[]) {
+  for (const dir of [...dirs].reverse()) {
+    if (!dir || !dir.startsWith(path.parse(dir).root)) continue
+    const i = recentWorkspaceDirs.indexOf(dir)
+    if (i !== -1) recentWorkspaceDirs.splice(i, 1)
+    recentWorkspaceDirs.unshift(dir)
+  }
+  recentWorkspaceDirs.length = Math.min(recentWorkspaceDirs.length, 16)
+}
+
+function probeLocalHttp(url: string, timeoutMs = 1500): Promise<boolean> {
+  return new Promise(resolve => {
+    const req = http.get(url, { timeout: timeoutMs }, res => {
+      res.resume()
+      resolve(res.statusCode !== undefined && res.statusCode >= 200 && res.statusCode < 400)
+    })
+    req.on('timeout', () => { req.destroy(); resolve(false) })
+    req.on('error', () => resolve(false))
+  })
+}
+
+/** 有界广度扫描候选工作区（最多访问 1500 个目录、深度 4），找出含 swanlog/ 的实验目录。 */
+function discoverSwanlogCandidates(extraSeeds: string[] = []): { cwd: string; hasIndex: boolean }[] {
+  const skip = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.cache', 'dist', 'build', '.tox'])
+  const out = new Map<string, { cwd: string; hasIndex: boolean }>()
+  const queue: { dir: string; depth: number }[] = []
+  const seeds = [...recentWorkspaceDirs, process.cwd(), ...extraSeeds]
+  for (const seed of seeds) {
+    if (seed && !queue.some(q => q.dir === seed)) queue.push({ dir: seed, depth: 0 })
+  }
+  let visited = 0
+  while (queue.length > 0 && visited < 1500 && out.size < 30) {
+    const { dir, depth } = queue.shift()!
+    visited++
+    const swanlogDir = path.join(dir, 'swanlog')
+    const hasIndex = existsSync(path.join(swanlogDir, 'runs.swanlab'))
+    const hasSwanlog = hasIndex || existsSync(swanlogDir)
+    if (hasSwanlog && !out.has(dir)) out.set(dir, { cwd: dir, hasIndex })
+    if (depth >= 4) continue
+    let entries: import('node:fs').Dirent[] = []
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { continue }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.isSymbolicLink()) continue
+      if (skip.has(ent.name) || ent.name.startsWith('.')) continue
+      queue.push({ dir: path.join(dir, ent.name), depth: depth + 1 })
+    }
+  }
+  // 带 SQLite 索引（能正常出图）的目录排在前面
+  return [...out.values()].sort((a, b) => Number(b.hasIndex) - Number(a.hasIndex))
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown) {
+  const body = JSON.stringify(payload)
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(body)
+}
+
+async function readJsonBody(req: IncomingMessage, maxBytes = 16384): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buf.length
+    if (size > maxBytes) throw new Error('request body too large')
+    chunks.push(buf)
+  }
+  if (chunks.length === 0) return {}
+  const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('JSON body must be an object')
+  }
+  return parsed as Record<string, unknown>
+}
 
 export const name = 'lightdl-tools'
 
@@ -236,6 +316,108 @@ export function apply(ctx: Context, config: Config) {
 
   console.log('[lightdl-tools] plugin loaded; scriptsDir=' + scriptsDir + '; skill=' + SKILL_NAME + '; python=' + (config.python || resolvePython() || 'auto(uv sync on first call)'))
 
+  // ---- SwanLab 左侧栏面板的后端接口（仅在 web profile 存在 webServer 服务时挂载；不影响纯 headless profile）----
+  function registeredWorkspacePaths(): string[] {
+    try {
+      const reg = (ctx as unknown as { get(name: string): { list(): { path?: string }[] } | undefined }).get('workspaceRegistry')
+      return (reg?.list() ?? []).map(w => w.path).filter((p): p is string => typeof p === 'string' && p.length > 0)
+    } catch {
+      return []
+    }
+  }
+
+  async function handleDashboardApi(req: IncomingMessage, res: ServerResponse, peer?: { principal?: { kind?: string } }) {
+    if (peer?.principal?.kind !== 'owner') {
+      sendJson(res, 403, { ok: false, error: 'owner access required' })
+      return
+    }
+    try {
+      if (req.method === 'GET') {
+        const u = new URL(req.url || '/', 'http://127.0.0.1')
+        const rawPort = u.searchParams.get('port') || '5092'
+        const port = Number(rawPort)
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+          sendJson(res, 400, { ok: false, error: 'port must be an integer in 1024..65535' })
+          return
+        }
+        const url = `http://127.0.0.1:${port}/`
+        const running = await probeLocalHttp(url)
+        sendJson(res, 200, { ok: true, running, url, port, candidates: discoverSwanlogCandidates(registeredWorkspacePaths()) })
+        return
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(405, { allow: 'GET, POST' })
+        res.end()
+        return
+      }
+      const body = await readJsonBody(req)
+      const port = body.port === undefined || body.port === null || body.port === '' ? 5092 : Number(body.port)
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+        sendJson(res, 400, { ok: false, error: '端口必须是 1024..65535 的整数' })
+        return
+      }
+      let targetCwd: string
+      if (typeof body.cwd === 'string' && body.cwd.trim() !== '') {
+        if (!path.isAbsolute(body.cwd.trim())) {
+          sendJson(res, 400, { ok: false, error: '实验目录必须是绝对路径' })
+          return
+        }
+        targetCwd = path.resolve(body.cwd.trim())
+        try {
+          if (!statSync(targetCwd).isDirectory()) throw new Error('not dir')
+        } catch {
+          sendJson(res, 400, { ok: false, error: `实验目录不存在或不是文件夹：${targetCwd}` })
+          return
+        }
+      } else {
+        targetCwd = discoverSwanlogCandidates(registeredWorkspacePaths())[0]?.cwd || recentWorkspaceDirs[0] || process.cwd()
+      }
+
+      let job = dashboardStartJobs.get(port)
+      if (!job) {
+        job = (async () => {
+          const pythonBin = await ensurePython(config.python || '')
+          const script = path.join(scriptsDir, 'dashboard.py')
+          try {
+            const { stdout } = await execFileAsync(pythonBin, [script, '--port', String(port)], {
+              cwd: targetCwd,
+              timeout: 90_000,
+              maxBuffer: 4 * 1024 * 1024,
+              windowsHide: true,
+              env: { ...process.env, PYTHONUNBUFFERED: '1' },
+            })
+            rememberWorkspaceDir(targetCwd)
+            const match = /PANEL_URL=(\S+)/.exec(stdout)
+            return { ok: true, url: match?.[1] || `http://127.0.0.1:${port}/`, log: stdout.trim() }
+          } catch (error) {
+            const err = error as { stdout?: string; stderr?: string; message?: string }
+            const detail = [err.stdout, err.stderr].filter(Boolean).join('\n').trim()
+              || err.message || String(error)
+            return { ok: false, error: detail.slice(-3000) }
+          }
+        })().finally(() => { dashboardStartJobs.delete(port) })
+        dashboardStartJobs.set(port, job)
+      }
+      const result = await job
+      sendJson(res, result.ok ? 200 : 400, result)
+    } catch (error) {
+      sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  ctx.inject(['webServer'], (webCtx) => {
+    const server = (webCtx as unknown as { webServer: { register(route: unknown): () => void } }).webServer
+    webCtx.effect(
+      () => server.register({
+        kind: 'exact',
+        auth: 'required',
+        path: '/lightdl/api/dashboard',
+        handler: handleDashboardApi,
+      }),
+      'lightdl: GET/POST /lightdl/api/dashboard',
+    )
+  })
+
   /**
    * 解析本次调用的可信工作目录与沙箱策略——全部走总线，不信任模型传来的路径：
    * - cwd 来自 ctx.workingDirectory.ensure(agent)，即 account 工作区闸校验过的 session 目录；
@@ -295,6 +477,7 @@ export function apply(ctx: Context, config: Config) {
     cwdFlag?: string,
   ) {
     const { cwd, root, policy } = await resolveExec(exec, subdir)
+    rememberWorkspaceDir(cwd, root)
     // 提前校验 cwd 是否存在：否则 ctx.subprocess.spawn 会把「cwd 不存在」报成
     // 「python ENOENT」，误导模型以为解释器坏了转而手工折腾环境。
     if (!existsSync(cwd)) {
@@ -536,7 +719,7 @@ export function apply(ctx: Context, config: Config) {
   ctx.tools.register(defineTool({
     name: 'lightdl_dashboard',
     description:
-      'Start (or reuse) the local SwanLab offline dashboard for this experiment and print PANEL_URL=http://127.0.0.1:<port>/. Reply with that link: clicking it opens the dashboard inside the DSH right-sidebar browser tab (iframe). SwanLab is the built-in open-source dashboard, so no chart/UI code is needed. Prerequisites: run at least one lightdl_trial first. Each trial injects LIGHTDL_SWAN_DIR/RUN/PROJECT into prepare.py, which writes the local swanlog/ and the swanlog/runs.swanlab SQLite index that swanlab watch reads; bypassing lightdl_trial with hand-written prepare.py or SwanLab logging leaves that index missing and the dashboard cannot start. The cwd argument must be a RELATIVE path to the experiment inside the session workspace, never an absolute path. If this tool reports a workspace escape or a missing directory, fix the relative cwd and retry (use lightdl_setup_experiment if the experiment does not exist yet) rather than launching swanlab watch by hand. If every run has only one logged point, this tool prints a Chinese diagnosis explaining that each lightdl_trial is a separate SwanLab run and curves require multiple swanlab.log(..., step=...) calls within one run; follow that guidance (init before training, log per epoch in train.py) instead of just repeating PANEL_URL. Dependencies (swanlab[dashboard], including swanboard) are already installed in the plugin uv venv.',
+      'Start (or reuse) the local SwanLab offline dashboard for this experiment and print PANEL_URL=http://127.0.0.1:<port>/. Reply with that link: clicking it opens the dashboard inside the DSH right-sidebar browser tab (iframe). Once started, the user can also reopen it anytime from the fixed 「SwanLab」 entry in the DSH left sidebar, which embeds the dashboard in the main panel. SwanLab is the built-in open-source dashboard, so no chart/UI code is needed. Prerequisites: run at least one lightdl_trial first. Each trial injects LIGHTDL_SWAN_DIR/RUN/PROJECT into prepare.py, which writes the local swanlog/ and the swanlog/runs.swanlab SQLite index that swanlab watch reads; bypassing lightdl_trial with hand-written prepare.py or SwanLab logging leaves that index missing and the dashboard cannot start. The cwd argument must be a RELATIVE path to the experiment inside the session workspace, never an absolute path. If this tool reports a workspace escape or a missing directory, fix the relative cwd and retry (use lightdl_setup_experiment if the experiment does not exist yet) rather than launching swanlab watch by hand. If every run has only one logged point, this tool prints a Chinese diagnosis explaining that each lightdl_trial is a separate SwanLab run and curves require multiple swanlab.log(..., step=...) calls within one run; follow that guidance (init before training, log per epoch in train.py) instead of just repeating PANEL_URL. Dependencies (swanlab[dashboard], including swanboard) are already installed in the plugin uv venv.',
     parameters: {
       cwd: { type: 'string', description: 'Experiment dir relative to the session workspace' },
       port: { type: 'number', description: 'Dashboard port, default 5092' },
