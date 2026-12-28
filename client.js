@@ -277,10 +277,28 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function registerLocale(ctx) {
+      // 每次激活生成新的字典对象引用：旧 fiber 稍后 dispose 时按引用相等判断，
+      // 不会误删新 fiber 的字典（zh/en 本身在 factory 闭包内复用）。
+      const dicts = { zh: { ...zh }, en: { ...en } }
+      try {
+        return ctx.locale.register(NS, dicts)
+      } catch (err) {
+        if (!/already has locale/.test(String(err && err.message))) throw err
+        // 重装 / HMR 时序下旧 fiber 的字典可能尚未 dispose；LocaleRuntime.register
+        // 对同名 namespace + 同语言是非幂等的，会抛错并让整条客户端同步失败。
+        // 这里只清理本插件独占 namespace 的残留条目再注册；旧 fiber 的 dispose
+        // 按 entries 引用相等判断，不会误删这次注册的新字典。
+        const bucket = ctx.locale.dicts && ctx.locale.dicts.get(NS)
+        if (bucket) for (const key of Array.from(bucket.keys())) bucket.delete(key)
+        return ctx.locale.register(NS, dicts)
+      }
+    }
+
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
-        ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'lightdl: swanlab dictionaries')
+        ctx.effect(() => registerLocale(ctx), 'lightdl: swanlab dictionaries')
         const t = ctx.locale.bind(NS)
 
         ctx.slots.inject('main', () => ctx.slots.register({
