@@ -1,8 +1,9 @@
 // 将 src/index.ts 转译为 lib/index.js。
 // 必须保留编译产物：Node 原生 type-stripping 拒绝加载 node_modules 内的 .ts 文件
 // （ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING），所以 npm/git 安装后入口必须是纯 .js。
-// 运行方式（typescript 仅作开发工具，不进运行时 dependencies）：
-//   npm exec --yes --package=typescript -- node build.mjs
+// 运行方式（typescript 仅作 devDependencies，不进运行时 dependencies；
+// 必须锁 5.x：TS 7 原生版不再提供 require('typescript').transpileModule）：
+//   npm run build
 import { createRequire } from 'node:module'
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'

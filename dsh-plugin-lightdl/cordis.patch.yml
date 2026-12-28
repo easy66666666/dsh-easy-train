@@ -2,7 +2,8 @@
 # 作为 @lightdl/tools bundle 的一部分由 profile 组合加载：
 #   profile package.json 的 dsh.profile.bundles 声明 @lightdl/tools
 #   -> bundleManifest 读本文件的 dsh.bundle.patch
-#   -> loader 按包名解析 src/index.ts（node_modules/@lightdl/tools 由 pnpm 建符号链接）
+#   -> loader 按包名解析 lib/index.js（由 src/index.ts 经 build.mjs 转译；
+#      node_modules/@lightdl/tools 由 pnpm 建符号链接）
 #
 # 不写绝对路径：config 留空时用插件 schema 默认值——
 #   scriptsDir = <本包>/scripts（按模块自身位置解析）
