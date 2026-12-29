@@ -2,7 +2,7 @@
 # 行 name 恒等于根包 package.json 的 name；入口为根包 index.js -> dsh-plugin-lightdl/lib/index.js。
 # dsh.client 声明 ./client（左侧栏固定「SwanLab」入口 + 主面板内嵌离线看板）。
 - insert:
-    - id: lightdl
+    - id: dsh-easy-train
       name: '@easy66666666/dsh-easy-train'
 
 # 同时启用内置右侧栏「浏览器」tab（兼容 lightdl_dashboard 工具返回 PANEL_URL 链接的内嵌打开）。

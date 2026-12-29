@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'lightdlSwanlab'
     const PANEL_KEY = 'lightdl-swanlab'
-    const API_PATH = '/lightdl/api/dashboard'
+    const API_PATH = '/dsh-easy-train/api/dashboard'
 
     const zh = {
       panel: 'SwanLab',
@@ -298,7 +298,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
-        ctx.effect(() => registerLocale(ctx), 'lightdl: swanlab dictionaries')
+        ctx.effect(() => registerLocale(ctx), 'dsh-easy-train: swanlab dictionaries')
         const t = ctx.locale.bind(NS)
 
         ctx.slots.inject('main', () => ctx.slots.register({

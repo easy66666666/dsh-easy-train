@@ -6,8 +6,8 @@
 
 ## 状态
 
-- 已验证：作为**正规 bundle** 装进 `web` profile，纯 profile（不带 `--patch`）启动即加载成功（终端打印 `[lightdl-tools] plugin loaded; ...; skill=model-training; python=<包目录>/.venv/bin/python`），Web UI 正常起在 `http://127.0.0.1:3080`。`--dump-config` 里本插件作为独立层 `# == @lightdl/tools` 出现。
-- 已验证 Skill：走标准 `ctx.skills.registerProvider`（`source:'bundled'`、`rank=BUNDLED_SKILL_RANK`、`resourceBase`、`locator`），frontmatter 用公共 `yaml` 库解析（与官方 `dsh-skill-office` 同款）；`skill` 工具加载时返回内容带 `Base directory: <包目录>/assets/model-training`。引导段 `lightdl:bootstrap`（order 121）随 system prompt 装配。
+- 已验证：作为**正规 bundle** 装进 `web` profile，纯 profile（不带 `--patch`）启动即加载成功（终端打印 `[dsh-easy-train] plugin loaded; ...; skill=model-training; python=<包目录>/.venv/bin/python`），Web UI 正常起在 `http://127.0.0.1:3080`。`--dump-config` 里本插件作为独立层 `# == @lightdl/tools` 出现。
+- 已验证 Skill：走标准 `ctx.skills.registerProvider`（`source:'bundled'`、`rank=BUNDLED_SKILL_RANK`、`resourceBase`、`locator`），frontmatter 用公共 `yaml` 库解析（与官方 `dsh-skill-office` 同款）；`skill` 工具加载时返回内容带 `Base directory: <包目录>/assets/model-training`。引导段 `dsh-easy-train:bootstrap`（order 121）随 system prompt 装配。
 - 已验证端到端（local provider）：agent 先 `skill(model-training)` 再 `lightdl_setup_experiment`，一次成功建出骨架；`lightdl_trial` 完整跑通（评分/记账/git tag/swanlog）。修复过一次 `readFrom(0).text` 的输出 schema bug。
 - 已验证总线合规（2026-12-22）：所有跨插件交互走 cordis 总线，无硬编码路径；cwd 经 `ctx.workingDirectory.ensure(agent)` 取、相对 `subdir` 做 containment 校验、argv 经 `ctx.sandbox.confine` 收归写面，与 account 的 `terminal-fenced` 同源。端到端确认实验产物落在 session 工作区、插件包无残留。
 - UI 可见：插件管理器列出的是 profile dependencies 里带 `dsh.bundle.patch` 的 bundle；`@lightdl/tools` 已同时进入 `dependencies` 和 `dsh.profile.bundles`，因此会出现在「插件」页，可启用/禁用。
@@ -116,7 +116,7 @@ harness.py trial → prepare.py 调 swanlab.log() → <实验>/swanlog/（离线
    - **左侧栏固定导航入口（推荐，已内置）**：bundle 通过官方 `dsh.client` 双端声明（`client.js`）把图标 + 标签注册进 `sidebar.panellist`（`order: 20`，位于「插件」「自动化任务」之后，不随会话列表增删而移动），点击在 root `main` 主区面板里全宽内嵌 SwanLab 页面。面板顶部工具栏支持「刷新 / 目录端口 / 新窗口打开」；若看板未运行，页面内可直接选目录、选端口一键启动。左侧行默认固定显示，用户也可通过悬停行尾的取消固定图标把它收进「更多」菜单（DSH 官方交互，只有 `plugins` 为系统级不可取消固定）。
    - **聊天链接 → 右侧栏「浏览器」tab**：模型调 `lightdl_dashboard` 后把 `PANEL_URL` 贴进聊天；DSH 聊天默认 `linkOpening=sidebar`，且本 bundle 的 patch 启用了 `ui-sidebar-browser`（`disabled: false`）→ 点击链接就在右侧边栏的「浏览器」tab 内嵌打开。也可手动：右侧栏 `+` → 「浏览器」→ 输入 `http://127.0.0.1:5092`。
    - swanlab watch 页面无 `X-Frame-Options` / CSP frame 限制（已实测），可正常 iframe 嵌入；DSH 侧 sandbox 允许脚本与同源。
-4. **左侧栏面板后端接口**：Host 端通过 `ctx.inject(['webServer'])` 挂载 `GET/POST /lightdl/api/dashboard`（`auth: 'required'`，且仅 `owner` Peer 可用）：
+4. **左侧栏面板后端接口**：Host 端通过 `ctx.inject(['webServer'])` 挂载 `GET/POST /dsh-easy-train/api/dashboard`（`auth: 'required'`，且仅 `owner` Peer 可用）：
    - `GET` 探测 `127.0.0.1:<port>`（默认 5092）是否在跑，并在近期会话工作区（每次 `lightdl_*` 工具调用记录）下做有界扫描列出含 `swanlog/` 的实验目录候选；
    - `POST { cwd?, port? }` 以参数数组方式调用插件 venv 的 `dashboard.py --port <port>`（无 shell 拼接，带端口级并发去重与 90s 超时），复用原有主题补丁、索引校验与中文报错逻辑。
 5. **边界**：holdout 揭盲分不进 swanlog，只写 `summary.json`；看板只读，不碰账本。客户端代码遵循官方 UI 规范：只 `require('react')`、使用 `--dsw-alias-*` 主题 token、走 `ctx.locale` 中英文词典与 `ctx.slots.inject` 生命周期托管，不 require 其他 Harness client 包。

@@ -11,7 +11,7 @@
 # 可配 config 键仅有 scriptsDir 和 python（python 为自定义解释器绝对路径）；
 # 工作目录由 ctx.workingDirectory.ensure(agent) 按会话决定，不可配置覆盖。
 - insert:
-    - id: lightdl
+    - id: dsh-easy-train
       name: '@lightdl/tools'
 
 # 启用 DSH 内置「浏览器」右侧栏 tab（web profile 默认禁用；desktop 默认启用）。

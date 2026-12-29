@@ -81,7 +81,7 @@ dsh web --no-open
 
 不自研图表 UI，复用开源 SwanLab（`mode="local"`）离线看板，提供两条内嵌入口：
 
-- **左侧栏固定「SwanLab」入口（默认显示）**：通过官方 `dsh.client` + `client.js` 注册 `sidebar.panellist` 导航行（图标 + 名称，`order: 20`）和 `main` 主面板，点击即在中间主区域全宽打开 SwanLab 页面，不依赖某个会话的聊天链接。看板未运行时面板内可直接选实验目录（自动列出候选）与端口一键启动；顶部有「刷新 / 目录端口 / 新窗口打开」。后端走插件自带 `GET/POST /lightdl/api/dashboard`（仅已认证的 `owner` 可访问）。用户可悬停该行点「取消固定」收进「更多」菜单（DSH 官方设计，只有「插件」不可取消固定）。
+- **左侧栏固定「SwanLab」入口（默认显示）**：通过官方 `dsh.client` + `client.js` 注册 `sidebar.panellist` 导航行（图标 + 名称，`order: 20`）和 `main` 主面板，点击即在中间主区域全宽打开 SwanLab 页面，不依赖某个会话的聊天链接。看板未运行时面板内可直接选实验目录（自动列出候选）与端口一键启动；顶部有「刷新 / 目录端口 / 新窗口打开」。后端走插件自带 `GET/POST /dsh-easy-train/api/dashboard`（仅已认证的 `owner` 可访问）。用户可悬停该行点「取消固定」收进「更多」菜单（DSH 官方设计，只有「插件」不可取消固定）。
 - **聊天链接 → 右侧「浏览器」tab**：工具调用后把 `PANEL_URL` 贴进会话，点击在右侧「浏览器」tab 内嵌打开（`ui-sidebar-browser` 已由 patch 启用）。
 
 ```

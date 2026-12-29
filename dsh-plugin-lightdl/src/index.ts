@@ -96,7 +96,7 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 16384): Promise<Rec
   return parsed as Record<string, unknown>
 }
 
-export const name = 'lightdl-tools'
+export const name = 'dsh-easy-train'
 
 // 全部交互走 cordis 总线：注册表、子进程、技能、系统提示、工作区、沙箱策略、沙箱。
 // 不再自己解析 cwd、不再自己拼绝对路径、不再自己判定租户写面——这些都有现成服务。
@@ -197,7 +197,7 @@ async function ensurePython(configured: string): Promise<string> {
 }
 
 const SKILL_NAME = 'model-training'
-const SKILL_PROVIDER = 'lightdl-tools'
+const SKILL_PROVIDER = 'dsh-easy-train'
 // description 由 SKILL.md frontmatter 提供（单一真相源），不在代码里重复一份。
 const SKILL_FILE = path.join(BUNDLED_ASSETS, SKILL_NAME, 'SKILL.md')
 
@@ -205,13 +205,13 @@ const SKILL_FILE = path.join(BUNDLED_ASSETS, SKILL_NAME, 'SKILL.md')
 function readSkill(): { description: string; content: string } {
   const raw = readFileSync(SKILL_FILE, 'utf8')
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(raw)
-  if (!frontmatter?.[1]) throw new Error(`lightdl-tools: ${SKILL_FILE} has no YAML frontmatter`)
+  if (!frontmatter?.[1]) throw new Error(`dsh-easy-train: ${SKILL_FILE} has no YAML frontmatter`)
   const metadata: unknown = parseYaml(frontmatter[1])
   const description = metadata && typeof metadata === 'object' && 'description' in metadata
     ? (metadata as { description?: unknown }).description
     : undefined
   if (typeof description !== 'string' || description.length === 0) {
-    throw new Error(`lightdl-tools: ${SKILL_FILE} has no description`)
+    throw new Error(`dsh-easy-train: ${SKILL_FILE} has no description`)
   }
   return { description, content: raw.slice(frontmatter[0].length).trim() }
 }
@@ -304,7 +304,7 @@ export function apply(ctx: Context, config: Config) {
 
   // 常驻引导段：让模型从第一轮就知道"训练任务先加载 model-training 技能"。走 ctx.systemPrompt 总线。
   ctx.systemPrompt.section({
-    name: 'lightdl:bootstrap',
+    name: 'dsh-easy-train:bootstrap',
     order: 121,
     text: [
       'LightDL training workflow is available in this session.',
@@ -314,7 +314,7 @@ export function apply(ctx: Context, config: Config) {
     interpolate: false,
   })
 
-  console.log('[lightdl-tools] plugin loaded; scriptsDir=' + scriptsDir + '; skill=' + SKILL_NAME + '; python=' + (config.python || resolvePython() || 'auto(uv sync on first call)'))
+  console.log('[dsh-easy-train] plugin loaded; scriptsDir=' + scriptsDir + '; skill=' + SKILL_NAME + '; python=' + (config.python || resolvePython() || 'auto(uv sync on first call)'))
 
   // ---- SwanLab 左侧栏面板的后端接口（仅在 web profile 存在 webServer 服务时挂载；不影响纯 headless profile）----
   function registeredWorkspacePaths(): string[] {
@@ -411,10 +411,10 @@ export function apply(ctx: Context, config: Config) {
       () => server.register({
         kind: 'exact',
         auth: 'required',
-        path: '/lightdl/api/dashboard',
+        path: '/dsh-easy-train/api/dashboard',
         handler: handleDashboardApi,
       }),
-      'lightdl: GET/POST /lightdl/api/dashboard',
+      'dsh-easy-train: GET/POST /dsh-easy-train/api/dashboard',
     )
   })
 

@@ -21,7 +21,14 @@ test('root npm package is a real DSH bundle with matching patch row name', () =>
   const inserted = patch.flatMap(item => Array.isArray(item?.insert) ? item.insert : [])
   const ownRow = inserted.find(row => row.name === manifest.name)
   assert.ok(ownRow, 'patch must insert a row whose name equals package.json name')
-  assert.equal(ownRow.id, 'lightdl')
+  assert.equal(ownRow.id, 'dsh-easy-train')
+
+  // 身份统一铁律：cordis 插件 id（export const name）、insert.id、HTTP 路由前缀、
+  // skill provider 必须同源于包名去 scope（dsh-easy-train），禁止「包名 A、插件 id B」。
+  const libCode = readFileSync(path.join(root, 'dsh-plugin-lightdl/lib/index.js'), 'utf8')
+  assert.ok(libCode.includes("export const name = 'dsh-easy-train'"), 'plugin id must equal dsh-easy-train')
+  assert.ok(libCode.includes("'/dsh-easy-train/api/dashboard'"), 'route prefix must be /dsh-easy-train/*')
+  assert.ok(!libCode.includes('/lightdl/api/'), 'legacy /lightdl route must be gone')
 })
 
 test('entry re-export target exists and files whitelist covers all runtime paths', () => {
