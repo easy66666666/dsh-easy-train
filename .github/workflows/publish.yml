@@ -21,4 +21,4 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm test
-      - run: npm stage publish
+      - run: npm publish
