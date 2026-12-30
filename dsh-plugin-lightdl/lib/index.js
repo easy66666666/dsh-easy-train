@@ -4,7 +4,7 @@ import Schema from '@deepseek-ai/schemastery';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { BUNDLED_SKILL_RANK } from '@deepseek-ai/dsh-skill';
 import { parse as parseYaml } from 'yaml';
-import { readFileSync, existsSync, accessSync, statSync, readdirSync, constants } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, accessSync, statSync, readdirSync, constants } from 'node:fs';
 import { execFile } from 'node:child_process';
 import http from 'node:http';
 import { promisify } from 'node:util';
@@ -15,6 +15,87 @@ const execFileAsync = promisify(execFile);
 // 侧栏 SwanLab 面板使用的运行期状态（仅内存缓存，不是会话真相源）。
 const recentWorkspaceDirs = [];
 const dashboardStartJobs = new Map();
+// 每个 swanlog 目录由独立 swanlab watch 进程服务；有界端口池 + LRU 回收，避免空间一多就爆进程。
+const spaceServers = new Map();
+const SPACE_PORT_BASE = 5092;
+const MAX_SPACE_SERVERS = 8;
+// 导入的实验空间与当前选中项按用户持久化在 DSH_HOME（与 account/db 同根），不写插件安装目录。
+const IMPORTS_FILE = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'dsh-plugin-lightdl', 'imports.json');
+function normalizePaths(value) {
+    return Array.isArray(value)
+        ? value.filter((p) => typeof p === 'string' && path.isAbsolute(p))
+        : [];
+}
+function readImportsStore() {
+    try {
+        const parsed = JSON.parse(readFileSync(IMPORTS_FILE, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const obj = parsed;
+            if (obj.version === 2 && obj.imports && typeof obj.imports === 'object' && !Array.isArray(obj.imports)) {
+                const active = {};
+                if (obj.active && typeof obj.active === 'object' && !Array.isArray(obj.active)) {
+                    for (const [k, v] of Object.entries(obj.active)) {
+                        if (v && typeof v === 'object' && typeof v.cwd === 'string') {
+                            active[k] = { cwd: v.cwd, experiment: String(v.experiment || '') };
+                        }
+                    }
+                }
+                const imports = {};
+                for (const [k, v] of Object.entries(obj.imports)) {
+                    imports[k] = normalizePaths(v);
+                }
+                return { version: 2, imports, active };
+            }
+            // v1 兼容：顶层 { "<userKey>": ["/abs/space", ...] }
+            const imports = {};
+            for (const [k, v] of Object.entries(obj)) {
+                if (Array.isArray(v))
+                    imports[k] = normalizePaths(v);
+            }
+            return { version: 2, imports, active: {} };
+        }
+    }
+    catch { /* 首次运行或文件损坏：按空表处理 */ }
+    return { version: 2, imports: {}, active: {} };
+}
+function writeImportsStore(store) {
+    mkdirSync(path.dirname(IMPORTS_FILE), { recursive: true });
+    const tmp = `${IMPORTS_FILE}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf8');
+    renameSync(tmp, IMPORTS_FILE);
+}
+// P1-4：进程内 Promise 队列串行化 imports.json 的读-改-写，
+// 避免多标签页同时导入/取消/切换选中项时互相覆盖（不引入文件锁，规避 atomic-write 锁超时）。
+let storeQueue = Promise.resolve();
+function withStoreLock(fn) {
+    const task = storeQueue.then(fn, fn);
+    storeQueue = task.then(() => undefined, () => undefined);
+    return task;
+}
+function mutateStore(fn) {
+    return withStoreLock(() => {
+        const store = readImportsStore();
+        fn(store);
+        writeImportsStore(store);
+    });
+}
+function importedPaths(userKey) {
+    return normalizePaths(readImportsStore().imports[userKey]);
+}
+function activeSelection(userKey) {
+    const item = readImportsStore().active[userKey];
+    return item && path.isAbsolute(item.cwd) ? item : null;
+}
+function setActiveSelection(userKey, active) {
+    return mutateStore(store => {
+        if (active && path.isAbsolute(active.cwd)) {
+            store.active[userKey] = { cwd: active.cwd, experiment: active.experiment || '' };
+        }
+        else {
+            delete store.active[userKey];
+        }
+    });
+}
 function rememberWorkspaceDir(...dirs) {
     for (const dir of [...dirs].reverse()) {
         if (!dir || !dir.startsWith(path.parse(dir).root))
@@ -314,15 +395,272 @@ export function apply(ctx, config) {
             return [];
         }
     }
+    /** 跨 session 工作区真相源：所有 session header.cwd + 官方登记工作区（含历史/当前 session）。 */
+    function sessionWorkspaceDirs() {
+        try {
+            const sessions = ctx.get('sessions', false);
+            return (sessions?.list() ?? []).map(s => s.header?.cwd).filter((p) => typeof p === 'string' && path.isAbsolute(p));
+        }
+        catch {
+            return [];
+        }
+    }
+    function probeJson(url, timeoutMs = 1500) {
+        return new Promise(resolve => {
+            const req = http.get(url, { timeout: timeoutMs }, res => {
+                let body = '';
+                res.setEncoding('utf8');
+                res.on('data', chunk => {
+                    body += chunk;
+                    if (body.length > 2 * 1024 * 1024)
+                        req.destroy();
+                });
+                res.on('end', () => {
+                    if (res.statusCode !== 200)
+                        return resolve(null);
+                    try {
+                        resolve(JSON.parse(body));
+                    }
+                    catch {
+                        resolve(null);
+                    }
+                });
+            });
+            req.on('timeout', () => { req.destroy(); resolve(null); });
+            req.on('error', () => resolve(null));
+        });
+    }
+    /** 读取某端口 swanboard 服务的 swanlog 目录，用于端口复用与归属校验。 */
+    async function probeProjectLogdir(port) {
+        const data = await probeJson(`http://127.0.0.1:${port}/api/v1/project`);
+        return typeof data?.data?.logdir === 'string' ? data.data.logdir : null;
+    }
+    /** 当前会话工作区：最近创建的普通 session 的 cwd；不参与权限判定，仅用于置顶/筛选展示。 */
+    function currentSessionCwd() {
+        try {
+            const sessions = ctx.get('sessions', false);
+            const list = (sessions?.list() ?? []).filter(s => typeof s.header?.cwd === 'string' && path.isAbsolute(s.header.cwd));
+            const ordinary = list.filter(s => !s.header?.parentSession && s.header?.origin !== 'subagent' && s.header?.origin !== 'side');
+            return (ordinary.length > 0 ? ordinary : list)
+                .sort((a, b) => (b.header?.createdAt ?? 0) - (a.header?.createdAt ?? 0))[0]?.header?.cwd || '';
+        }
+        catch {
+            return '';
+        }
+    }
+    /** 身份与工作目录权限全部软取既有总线服务；account 未启用时降级为 owner 单机模式。 */
+    function resolveApiScope(req, peer) {
+        const account = ctx.get('dsh-easy-account', false);
+        const ws = ctx.get('easy-workspace', false);
+        const user = account?.userFrom ? account.userFrom(req) : null;
+        const isOwner = peer?.principal?.kind === 'owner';
+        if (!isOwner && !user)
+            return null;
+        const userName = user && typeof user === 'object' && 'username' in user && typeof user.username === 'string'
+            ? user.username
+            : 'owner';
+        const userKey = userName === 'owner' ? 'owner' : `user:${userName}`;
+        // 导入路径走 exactRoots 精确命中，不放进 BFS seeds，避免递归扫它的子树。
+        const exactRoots = importedPaths(userKey);
+        const seeds = [...sessionWorkspaceDirs(), ...registeredWorkspacePaths(), ...recentWorkspaceDirs, process.cwd()];
+        if (user && ws?.rootsForUser) {
+            const allowed = ws.rootsForUser(user); // null = 管理员不受限
+            if (allowed !== null) {
+                const roots = new Set(allowed);
+                for (const seed of seeds) {
+                    if (allowed.some(r => seed === r || seed.startsWith(r + path.sep)))
+                        roots.add(seed);
+                }
+                return {
+                    roots: [...roots],
+                    exactRoots: exactRoots.filter(cwd => allowed.some(r => cwd === r || cwd.startsWith(r + path.sep))),
+                    scope: 'account',
+                    userKey,
+                    allows: cwd => ws.canAccessCwd ? ws.canAccessCwd(user, cwd) : allowed.some(r => cwd === r || cwd.startsWith(r + path.sep)),
+                };
+            }
+            return { roots: [...new Set(seeds)], exactRoots, scope: 'admin', userKey, allows: () => true };
+        }
+        return { roots: [...new Set(seeds)], exactRoots, scope: 'owner', userKey, allows: () => true };
+    }
+    /** 标注空间来源（自动发现 / 手动导入）与是否属于当前会话工作区。 */
+    function annotateSpaces(spaces, scope, sessionCwd) {
+        return spaces.map(s => ({
+            ...s,
+            source: scope.exactRoots.includes(s.cwd) ? 'imported' : 'auto',
+            inSession: Boolean(sessionCwd && (s.cwd === sessionCwd || s.cwd.startsWith(sessionCwd + path.sep) || sessionCwd.startsWith(s.cwd + path.sep))),
+        }));
+    }
+    /** 走 ctx.subprocess 总线执行只读空间发现脚本（stdin 传已鉴权的 roots 与 exact_roots）。 */
+    async function discoverSpaces(roots, exactRoots = []) {
+        const pythonBin = await ensurePython(config.python || '');
+        const script = path.join(scriptsDir, 'scan_spaces.py');
+        const handle = ctx.subprocess.spawn({
+            argv: [pythonBin, script],
+            cwd: PACKAGE_ROOT,
+            stdio: {
+                stdin: 'pipe',
+                stdout: { maxBytes: 4 * 1024 * 1024 },
+                stderr: { maxBytes: 64 * 1024 },
+            },
+            graceMs: 5000,
+        });
+        handle.stdin?.end(JSON.stringify({ roots, exact_roots: exactRoots }));
+        const { exitCode } = await handle.done;
+        const stdout = handle.collected.stdout?.readFrom(0).text ?? '';
+        const stderr = handle.collected.stderr?.readFrom(0).text ?? '';
+        if (exitCode !== 0)
+            throw new Error(`scan_spaces.py failed (${exitCode}): ${stderr.trim().slice(-1000)}`);
+        const parsed = JSON.parse(stdout.trim());
+        return { spaces: Array.isArray(parsed.spaces) ? parsed.spaces : [], visited: parsed.visited ?? 0 };
+    }
+    /** 走 ctx.subprocess 总线执行只读规范校验脚本，再叠加当前用户的多租户权限判定。 */
+    async function validateSpace(rawPath, scope) {
+        const pythonBin = await ensurePython(config.python || '');
+        const script = path.join(scriptsDir, 'validate_space.py');
+        const handle = ctx.subprocess.spawn({
+            argv: [pythonBin, script],
+            cwd: PACKAGE_ROOT,
+            stdio: {
+                stdin: 'pipe',
+                stdout: { maxBytes: 1024 * 1024 },
+                stderr: { maxBytes: 64 * 1024 },
+            },
+            graceMs: 5000,
+        });
+        handle.stdin?.end(JSON.stringify({ path: typeof rawPath === 'string' ? rawPath : '' }));
+        const { exitCode } = await handle.done;
+        const stdout = handle.collected.stdout?.readFrom(0).text ?? '';
+        const stderr = handle.collected.stderr?.readFrom(0).text ?? '';
+        if (exitCode !== 0)
+            throw new Error(`validate_space.py failed (${exitCode}): ${stderr.trim().slice(-1000)}`);
+        const result = JSON.parse(stdout.trim());
+        const target = result.path ? path.resolve(result.path) : '';
+        const permitted = Boolean(target) && scope.allows(target);
+        result.checks.push({
+            id: 'permission',
+            label: '当前用户有权访问该目录',
+            pass: permitted,
+            detail: permitted ? '' : '当前用户无权访问该目录（不在允许的工作区根目录内）',
+        });
+        if (!permitted)
+            result.reasons.push('当前用户无权访问该目录（不在允许的工作区根目录内）');
+        result.valid = result.valid && permitted;
+        return result;
+    }
+    async function startWatch(port, swanlog, cwd) {
+        let job = dashboardStartJobs.get(port);
+        if (!job) {
+            job = (async () => {
+                const pythonBin = await ensurePython(config.python || '');
+                const script = path.join(scriptsDir, 'dashboard.py');
+                try {
+                    const { stdout } = await execFileAsync(pythonBin, [script, '--port', String(port), '--swanlog', swanlog], {
+                        cwd,
+                        timeout: 90_000,
+                        maxBuffer: 4 * 1024 * 1024,
+                        windowsHide: true,
+                        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+                    });
+                    rememberWorkspaceDir(cwd);
+                    const match = /PANEL_URL=(\S+)/.exec(stdout);
+                    const pidMatch = /WATCH_PID=(\d+)/.exec(stdout);
+                    return {
+                        ok: true,
+                        url: match?.[1] || `http://127.0.0.1:${port}/`,
+                        pid: pidMatch ? Number(pidMatch[1]) : undefined,
+                        log: stdout.trim(),
+                    };
+                }
+                catch (error) {
+                    const err = error;
+                    const detail = [err.stdout, err.stderr].filter(Boolean).join('\n').trim()
+                        || err.message || String(error);
+                    return { ok: false, error: detail.slice(-3000) };
+                }
+            })().finally(() => { dashboardStartJobs.delete(port); });
+            dashboardStartJobs.set(port, job);
+        }
+        const result = await job;
+        if (!result.ok)
+            throw new Error(String(result.error || 'dashboard start failed'));
+        const url = String(result.url);
+        const pid = typeof result.pid === 'number' ? result.pid : undefined;
+        spaceServers.set(swanlog, { swanlog, port, url, pid, lastUsed: Date.now() });
+        return { port, url, pid };
+    }
+    /** 按 swanlog 绑定/复用独立 watch 端口；池满时回收最久未用的空间。 */
+    async function ensureSpaceServer(swanlog, cwd) {
+        const normalized = path.resolve(swanlog);
+        const cached = spaceServers.get(normalized);
+        if (cached) {
+            const live = await probeProjectLogdir(cached.port);
+            if (live && path.resolve(live) === normalized) {
+                cached.lastUsed = Date.now();
+                return cached;
+            }
+            spaceServers.delete(normalized);
+        }
+        for (let offset = 0; offset < MAX_SPACE_SERVERS; offset++) {
+            const port = SPACE_PORT_BASE + offset;
+            const live = await probeProjectLogdir(port);
+            if (live === null) {
+                if (await probeLocalHttp(`http://127.0.0.1:${port}/`))
+                    continue; // 被非 swanboard 占用
+                return startWatch(port, normalized, cwd);
+            }
+            if (path.resolve(live) === normalized) {
+                const url = `http://127.0.0.1:${port}/`;
+                spaceServers.set(normalized, { swanlog: normalized, port, url, lastUsed: Date.now() });
+                return { port, url };
+            }
+        }
+        const lru = [...spaceServers.values()]
+            .filter(s => s.swanlog !== normalized)
+            .sort((a, b) => a.lastUsed - b.lastUsed)[0];
+        if (lru) {
+            if (lru.pid) {
+                try {
+                    process.kill(lru.pid, 'SIGTERM');
+                }
+                catch { /* 进程已退出 */ }
+            }
+            spaceServers.delete(lru.swanlog);
+            return startWatch(lru.port, normalized, cwd);
+        }
+        throw new Error(`没有可用看板端口（${SPACE_PORT_BASE}..${SPACE_PORT_BASE + MAX_SPACE_SERVERS - 1}）`);
+    }
     async function handleDashboardApi(req, res, peer) {
-        if (peer?.principal?.kind !== 'owner') {
-            sendJson(res, 403, { ok: false, error: 'owner access required' });
+        const scope = resolveApiScope(req, peer);
+        if (!scope) {
+            sendJson(res, 403, { ok: false, error: 'owner or account login required' });
             return;
         }
         try {
+            const u = new URL(req.url || '/', 'http://127.0.0.1');
             if (req.method === 'GET') {
-                const u = new URL(req.url || '/', 'http://127.0.0.1');
-                const rawPort = u.searchParams.get('port') || '5092';
+                const hint = u.searchParams.get('sessionCwd');
+                const sessionCwd = hint && path.isAbsolute(hint) && scope.allows(path.resolve(hint))
+                    ? path.resolve(hint)
+                    : currentSessionCwd();
+                const { spaces, visited } = await discoverSpaces(scope.roots, scope.exactRoots);
+                const allowedSpaces = annotateSpaces(spaces.filter(s => scope.allows(s.cwd)), scope, sessionCwd);
+                const requested = u.searchParams.get('space');
+                const experiment = u.searchParams.get('experiment');
+                if (requested) {
+                    const found = allowedSpaces.find(s => s.cwd === requested);
+                    if (!found) {
+                        sendJson(res, 404, { ok: false, error: '空间不存在或当前用户无权访问' });
+                        return;
+                    }
+                    const server = await ensureSpaceServer(found.swanlog, found.cwd);
+                    const experimentUrl = experiment
+                        ? `${server.url}experiment/${encodeURIComponent(experiment)}/chart`
+                        : undefined;
+                    sendJson(res, 200, { ok: true, ...server, space: found, experimentUrl, spaces: allowedSpaces });
+                    return;
+                }
+                const rawPort = u.searchParams.get('port') || String(SPACE_PORT_BASE);
                 const port = Number(rawPort);
                 if (!Number.isInteger(port) || port < 1024 || port > 65535) {
                     sendJson(res, 400, { ok: false, error: 'port must be an integer in 1024..65535' });
@@ -330,7 +668,21 @@ export function apply(ctx, config) {
                 }
                 const url = `http://127.0.0.1:${port}/`;
                 const running = await probeLocalHttp(url);
-                sendJson(res, 200, { ok: true, running, url, port, candidates: discoverSwanlogCandidates(registeredWorkspacePaths()) });
+                const savedActive = activeSelection(scope.userKey);
+                const active = savedActive && allowedSpaces.some(s => s.cwd === savedActive.cwd)
+                    ? savedActive
+                    : null;
+                sendJson(res, 200, {
+                    ok: true, running, url, port,
+                    spaces: allowedSpaces,
+                    visited,
+                    scope: scope.scope,
+                    defaultSpace: allowedSpaces[0]?.cwd || '',
+                    active,
+                    currentSessionCwd: sessionCwd,
+                    imported: importedPaths(scope.userKey).filter(cwd => scope.allows(cwd)),
+                    candidates: discoverSwanlogCandidates(scope.roots),
+                });
                 return;
             }
             if (req.method !== 'POST') {
@@ -339,29 +691,36 @@ export function apply(ctx, config) {
                 return;
             }
             const body = await readJsonBody(req);
-            const port = body.port === undefined || body.port === null || body.port === '' ? 5092 : Number(body.port);
+            const explicitPort = body.port !== undefined && body.port !== null && body.port !== '';
+            const port = explicitPort ? Number(body.port) : SPACE_PORT_BASE;
             if (!Number.isInteger(port) || port < 1024 || port > 65535) {
                 sendJson(res, 400, { ok: false, error: '端口必须是 1024..65535 的整数' });
                 return;
             }
-            let targetCwd;
-            if (typeof body.cwd === 'string' && body.cwd.trim() !== '') {
-                if (!path.isAbsolute(body.cwd.trim())) {
-                    sendJson(res, 400, { ok: false, error: '实验目录必须是绝对路径' });
-                    return;
-                }
-                targetCwd = path.resolve(body.cwd.trim());
-                try {
-                    if (!statSync(targetCwd).isDirectory())
-                        throw new Error('not dir');
-                }
-                catch {
-                    sendJson(res, 400, { ok: false, error: `实验目录不存在或不是文件夹：${targetCwd}` });
-                    return;
-                }
+            const requested = typeof body.space === 'string' && body.space.trim() !== ''
+                ? body.space.trim()
+                : (typeof body.cwd === 'string' && body.cwd.trim() !== '' ? body.cwd.trim() : '');
+            if (requested && !path.isAbsolute(requested)) {
+                sendJson(res, 400, { ok: false, error: '实验目录必须是绝对路径' });
+                return;
             }
-            else {
-                targetCwd = discoverSwanlogCandidates(registeredWorkspacePaths())[0]?.cwd || recentWorkspaceDirs[0] || process.cwd();
+            const targetCwd = requested ? path.resolve(requested) : '';
+            if (targetCwd && (!scope.allows(targetCwd) || !existsSync(path.join(targetCwd, 'swanlog', 'runs.swanlab')))) {
+                sendJson(res, 403, { ok: false, error: '实验目录不存在、不是 LightDL 空间或当前用户无权访问' });
+                return;
+            }
+            // 无显式端口时按空间端口池管理；显式端口仍沿用原单端口启动路径，兼容 lightdl_dashboard 工具。
+            if (targetCwd && !explicitPort) {
+                const server = await ensureSpaceServer(path.join(targetCwd, 'swanlog'), targetCwd);
+                const experiment = typeof body.experiment === 'string' ? body.experiment : '';
+                const experimentUrl = experiment ? `${server.url}experiment/${encodeURIComponent(experiment)}/chart` : undefined;
+                sendJson(res, 200, { ok: true, ...server, experimentUrl });
+                return;
+            }
+            let fallbackCwd = targetCwd;
+            if (!fallbackCwd) {
+                const { spaces } = await discoverSpaces(scope.roots, scope.exactRoots);
+                fallbackCwd = spaces.find(s => scope.allows(s.cwd))?.cwd || recentWorkspaceDirs[0] || process.cwd();
             }
             let job = dashboardStartJobs.get(port);
             if (!job) {
@@ -370,13 +729,13 @@ export function apply(ctx, config) {
                     const script = path.join(scriptsDir, 'dashboard.py');
                     try {
                         const { stdout } = await execFileAsync(pythonBin, [script, '--port', String(port)], {
-                            cwd: targetCwd,
+                            cwd: fallbackCwd,
                             timeout: 90_000,
                             maxBuffer: 4 * 1024 * 1024,
                             windowsHide: true,
                             env: { ...process.env, PYTHONUNBUFFERED: '1' },
                         });
-                        rememberWorkspaceDir(targetCwd);
+                        rememberWorkspaceDir(fallbackCwd);
                         const match = /PANEL_URL=(\S+)/.exec(stdout);
                         return { ok: true, url: match?.[1] || `http://127.0.0.1:${port}/`, log: stdout.trim() };
                     }
@@ -396,6 +755,85 @@ export function apply(ctx, config) {
             sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
         }
     }
+    /** 左栏「导入空间」：GET 只读校验，POST 校验通过后登记，DELETE 取消登记。 */
+    async function handleImportApi(req, res, peer) {
+        const scope = resolveApiScope(req, peer);
+        if (!scope) {
+            sendJson(res, 403, { ok: false, valid: false, error: 'owner or account login required' });
+            return;
+        }
+        try {
+            const u = new URL(req.url || '/', 'http://127.0.0.1');
+            if (req.method === 'GET') {
+                const result = await validateSpace(u.searchParams.get('path'), scope);
+                sendJson(res, 200, { ok: true, ...result });
+                return;
+            }
+            if (req.method === 'POST' || req.method === 'DELETE') {
+                const body = await readJsonBody(req);
+                const sessionCwd = currentSessionCwd();
+                // P0-1：记住当前选中的空间/实验（刷新后恢复）；仍受当前用户工作区权限与空间存在性约束。
+                if (req.method === 'POST' && body.action === 'active') {
+                    const rawCwd = typeof body.cwd === 'string' ? body.cwd.trim() : '';
+                    if (!rawCwd || !path.isAbsolute(rawCwd)) {
+                        sendJson(res, 400, { ok: false, error: 'active.cwd 必须是绝对路径' });
+                        return;
+                    }
+                    const cwd = path.resolve(rawCwd);
+                    const experiment = typeof body.experiment === 'string' ? body.experiment : '';
+                    if (!scope.allows(cwd) || !existsSync(path.join(cwd, 'swanlog', 'runs.swanlab'))) {
+                        sendJson(res, 403, { ok: false, error: '空间不存在或当前用户无权访问' });
+                        return;
+                    }
+                    await setActiveSelection(scope.userKey, { cwd, experiment });
+                    sendJson(res, 200, { ok: true, active: { cwd, experiment } });
+                    return;
+                }
+                const raw = typeof body.path === 'string' ? body.path : u.searchParams.get('path') || '';
+                if (req.method === 'DELETE') {
+                    const target = path.resolve(raw);
+                    let exactRoots = [];
+                    await mutateStore(store => {
+                        const current = normalizePaths(store.imports[scope.userKey]);
+                        exactRoots = current.filter(p => p !== target);
+                        store.imports[scope.userKey] = exactRoots;
+                    });
+                    const { spaces } = await discoverSpaces(scope.roots, exactRoots);
+                    sendJson(res, 200, {
+                        ok: true, removed: target,
+                        spaces: annotateSpaces(spaces.filter(s => scope.allows(s.cwd)), { ...scope, exactRoots }, sessionCwd),
+                        imported: exactRoots.filter(cwd => scope.allows(cwd)),
+                    });
+                    return;
+                }
+                const result = await validateSpace(raw, scope);
+                if (!result.valid || !result.space) {
+                    sendJson(res, 400, { ok: false, ...result, error: result.reasons.join('；') || '目录不符合 LightDL 实验空间规范' });
+                    return;
+                }
+                const target = path.resolve(result.path);
+                let exactRoots = [];
+                await mutateStore(store => {
+                    const current = normalizePaths(store.imports[scope.userKey]);
+                    exactRoots = [...new Set([...current, target])];
+                    store.imports[scope.userKey] = exactRoots;
+                });
+                const { spaces } = await discoverSpaces(scope.roots, exactRoots);
+                const allowedSpaces = annotateSpaces(spaces.filter(s => scope.allows(s.cwd)), { ...scope, exactRoots }, sessionCwd);
+                sendJson(res, 200, {
+                    ok: true, ...result,
+                    spaces: allowedSpaces,
+                    imported: exactRoots.filter(cwd => scope.allows(cwd)),
+                });
+                return;
+            }
+            res.writeHead(405, { allow: 'GET, POST, DELETE' });
+            res.end();
+        }
+        catch (error) {
+            sendJson(res, 500, { ok: false, valid: false, error: error instanceof Error ? error.message : String(error) });
+        }
+    }
     ctx.inject(['webServer'], (webCtx) => {
         const server = webCtx.webServer;
         webCtx.effect(() => server.register({
@@ -404,6 +842,12 @@ export function apply(ctx, config) {
             path: '/dsh-easy-train/api/dashboard',
             handler: handleDashboardApi,
         }), 'dsh-easy-train: GET/POST /dsh-easy-train/api/dashboard');
+        webCtx.effect(() => server.register({
+            kind: 'exact',
+            auth: 'required',
+            path: '/dsh-easy-train/api/dashboard/import',
+            handler: handleImportApi,
+        }), 'dsh-easy-train: GET/POST/DELETE /dsh-easy-train/api/dashboard/import');
     });
     /**
      * 解析本次调用的可信工作目录与沙箱策略——全部走总线，不信任模型传来的路径：

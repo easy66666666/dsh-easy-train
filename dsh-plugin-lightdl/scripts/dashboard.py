@@ -197,7 +197,7 @@ def main():
 
     log = swanlog / ".watch.log"
     with open(log, "ab") as f:
-        subprocess.Popen(
+        watch = subprocess.Popen(
             [sys.executable, "-m", "swanlab", "watch", str(swanlog), "-p", str(args.port)],
             stdin=subprocess.DEVNULL,
             stdout=f,
@@ -205,6 +205,8 @@ def main():
             cwd=str(cwd),
             start_new_session=True,  # 脱离本次 DSH 子进程的进程组，工具返回后常驻
         )
+        # 供插件面板做多空间端口池的 LRU 回收；复用已有服务时不会打印这一行。
+        print(f"WATCH_PID={watch.pid}")
 
     deadline = time.time() + 25
     last_status = None
